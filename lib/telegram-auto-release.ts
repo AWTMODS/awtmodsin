@@ -166,7 +166,27 @@ export async function matchApplicationByApk(
   const supabase = getDbClient();
   if (!supabase) return { matchedApp: null, candidates: [] };
 
+  // 0. Exact package_name match when filename includes "<pkg> Patched-byawtmods.apk" or "_<pkg>_Patched.apk"
+  const pkgMatch = fileName.match(
+    /_([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)(?:[\s_-]*Patched(?:-byawtmods)?|\.apk)/i
+  );
+  if (pkgMatch?.[1]) {
+    const { data: exactPkg } = await supabase
+      .from("applications")
+      .select(`
+        id, name, slug, icon_url, package_name, status,
+        versions:application_versions(id, version_name, version_code, is_latest)
+      `)
+      .ilike("package_name", pkgMatch[1])
+      .limit(1);
+
+    if (exactPkg && exactPkg.length > 0) {
+      return { matchedApp: exactPkg[0] as any, candidates: [exactPkg[0] as any] };
+    }
+  }
+
   const baseName = fileName
+    .replace(/\s*Patched-byawtmods\.apk$/i, "")
     .replace(/\.(apk|apks|xapk|zip|rar|7z|exe|dmg|pkg|msi)$/i, "")
     .replace(/[-_.]v[0-9]+.*$/i, "")
     .replace(/[-_.](mod|pro|premium|unlocked|plus|mini|patched|pre[-_.]?activated|windows|macos|win|mac|x64|arm64).*$/i, "");

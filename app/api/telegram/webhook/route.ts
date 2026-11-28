@@ -307,6 +307,185 @@ async function sendOrEditAdminMenu(
   }).catch(() => {});
 }
 
+async function syncCloudChannelLinkToApp(params: {
+  matchedApp: any;
+  extractedFileName: string;
+  extractedSize: string;
+  extractedUrl: string;
+  versionName?: string;
+  versionCode?: number;
+  adminChatId: number | string;
+  token: string;
+  settings: any;
+}) {
+  const {
+    matchedApp,
+    extractedFileName,
+    extractedSize,
+    extractedUrl,
+    versionName,
+    versionCode,
+    adminChatId,
+    token,
+    settings,
+  } = params;
+
+  const supabaseCloud = getDbClient();
+  if (!supabaseCloud || !matchedApp) return null;
+
+  let { data: verData } = await supabaseCloud
+    .from("application_versions")
+    .select("id, version_name, version_code, file_size, release_notes")
+    .eq("application_id", matchedApp.id)
+    .eq("status", "draft")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!verData) {
+    const fallbackVer = await supabaseCloud
+      .from("application_versions")
+      .select("id, version_name, version_code, file_size, release_notes")
+      .eq("application_id", matchedApp.id)
+      .order("is_latest", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    verData = fallbackVer.data;
+  }
+
+  if (!verData) return null;
+
+  const hostingProvider = extractedUrl.includes("t.me")
+    ? "telegram"
+    : extractedUrl.includes("mediafire.com")
+    ? "mediafire"
+    : extractedUrl.includes("drive.google.com")
+    ? "google_drive"
+    : extractedUrl.includes("mega.")
+    ? "mega"
+    : "custom";
+  const mirrorName = extractedUrl.includes("devuploads")
+    ? "DevUploads Fast Mirror"
+    : extractedUrl.includes("t.me")
+    ? "Telegram Channel"
+    : "Download Mirror";
+
+  const { data: existingSrc } = await supabaseCloud
+    .from("download_sources")
+    .select("id")
+    .eq("version_id", verData.id)
+    .eq("is_primary", true)
+    .maybeSingle();
+
+  if (existingSrc) {
+    await supabaseCloud
+      .from("download_sources")
+      .update({
+        download_url: extractedUrl,
+        hosting_provider: hostingProvider,
+        mirror_name: mirrorName,
+        is_active: true,
+        is_primary: true,
+      })
+      .eq("id", existingSrc.id);
+  } else {
+    await supabaseCloud.from("download_sources").insert({
+      version_id: verData.id,
+      download_type: "external",
+      hosting_provider: hostingProvider,
+      download_url: extractedUrl,
+      mirror_name: mirrorName,
+      is_primary: true,
+      is_active: true,
+    });
+  }
+
+  const versionUpdates: Record<string, any> = {
+    status: "published",
+    is_latest: true,
+  };
+  if (extractedSize && extractedSize !== "Varies with device") {
+    versionUpdates.file_size = extractedSize;
+  }
+  if (versionName && versionName !== "v1.0.0") {
+    versionUpdates.version_name = versionName;
+  }
+  if (versionCode && versionCode > 0) {
+    versionUpdates.version_code = versionCode;
+  }
+
+  await supabaseCloud
+    .from("application_versions")
+    .update({ is_latest: false })
+    .eq("application_id", matchedApp.id);
+  await supabaseCloud
+    .from("application_versions")
+    .update(versionUpdates)
+    .eq("id", verData.id);
+  await supabaseCloud
+    .from("applications")
+    .update({ status: "published", updated_at: new Date().toISOString() })
+    .eq("id", matchedApp.id);
+
+  purgeAppCaches(matchedApp.slug);
+
+  try {
+    const pkgLower = (matchedApp.package_name || "").toLowerCase();
+    if (pkgLower) {
+      const { getRadarTrackedApps, transitionToModReleased } = await import("@/lib/radar-engine");
+      const radarApps = await getRadarTrackedApps();
+      const matchedRadarApp = radarApps.find(
+        (ra) => (ra.package_name || "").toLowerCase() === pkgLower
+      );
+      if (matchedRadarApp) {
+        await transitionToModReleased({
+          appId: matchedRadarApp.id,
+          adminName: "Telegram Cloud Channel",
+          releasedModVersion: versionUpdates.version_name || verData.version_name || `v${verData.version_code}`,
+          downloadUrl: extractedUrl,
+          changelog: verData.release_notes || "Updated via Cloud Channel forwarded link",
+        });
+      }
+    }
+  } catch {}
+
+  const siteUrl = settings.siteUrl || "https://www.awtmods.in";
+  const liveAppUrl = `${siteUrl}/apps/${cleanAppSlug(matchedApp.slug)}.html`;
+  const finalVer = versionUpdates.version_name || verData.version_name || "Latest";
+
+  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: adminChatId,
+      text: (
+        `☁️ <b>CLOUD CHANNEL LINK SYNCED LIVE!</b>\n\n` +
+        `📱 <b>App:</b> <b>${escapeHtml(matchedApp.name)}</b> (${escapeHtml(finalVer)})\n` +
+        `📁 <b>File:</b> <code>${escapeHtml(extractedFileName)}</code>\n` +
+        `📦 <b>Size:</b> <code>${escapeHtml(extractedSize)}</code>\n` +
+        `🔗 <b>Link:</b> <code>${escapeHtml(extractedUrl)}</code>\n\n` +
+        `<i>Website mirror &amp; version updated automatically!</i>`
+      ),
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "🚀 Post to Telegram Now", callback_data: `broadcast:${matchedApp.id}` },
+            { text: "🌐 View Live App", url: liveAppUrl },
+          ],
+          [
+            { text: "📅 Auto-Spread (+1h After Last)", callback_data: `sched_do:${matchedApp.id}:spread` },
+            { text: "⏭️ Skip", callback_data: `sched_skip:${matchedApp.id}` },
+          ],
+        ],
+      },
+    }),
+  }).catch(() => {});
+
+  return { slug: matchedApp.slug, finalVer };
+}
+
 export async function POST(req: Request) {
   try {
     const settings = await getSiteSettings();
@@ -1155,6 +1334,85 @@ export async function POST(req: Request) {
             }
             return NextResponse.json({ ok: true });
           }
+        }
+
+        if (data === "cloud_pick_dismiss" || data.startsWith("cloud_pick:")) {
+          const supabasePick = getDbClient();
+          const pickKey = `cloud_pick_${adminChatId}`;
+          const { data: pickRow } = supabasePick
+            ? await supabasePick
+                .from("site_settings")
+                .select("setting_value")
+                .eq("setting_key", pickKey)
+                .maybeSingle()
+            : { data: null };
+
+          if (supabasePick) {
+            await supabasePick.from("site_settings").delete().eq("setting_key", pickKey);
+          }
+
+          if (data === "cloud_pick_dismiss") {
+            await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ callback_query_id: cq.id, text: "Dismissed." }),
+            }).catch(() => {});
+            if (cq.message?.message_id) {
+              await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ chat_id: adminChatId, message_id: cq.message.message_id }),
+              }).catch(() => {});
+            }
+            return NextResponse.json({ ok: true });
+          }
+
+          const pickedAppId = data.slice("cloud_pick:".length);
+          const pickPayload = pickRow?.setting_value;
+          const pickedApp = await getApplicationById(pickedAppId);
+
+          if (!pickedApp || !pickPayload?.extractedUrl) {
+            await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                callback_query_id: cq.id,
+                text: "⚠️ Pending link expired or app not found.",
+                show_alert: true,
+              }),
+            }).catch(() => {});
+            return NextResponse.json({ ok: true });
+          }
+
+          await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              callback_query_id: cq.id,
+              text: `✅ Syncing to ${pickedApp.name}...`,
+            }),
+          }).catch(() => {});
+
+          if (cq.message?.message_id) {
+            await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ chat_id: adminChatId, message_id: cq.message.message_id }),
+            }).catch(() => {});
+          }
+
+          await syncCloudChannelLinkToApp({
+            matchedApp: pickedApp,
+            extractedFileName: pickPayload.extractedFileName || "",
+            extractedSize: pickPayload.extractedSize || "Varies with device",
+            extractedUrl: pickPayload.extractedUrl,
+            versionName: pickPayload.versionName,
+            versionCode: pickPayload.versionCode,
+            adminChatId,
+            token,
+            settings,
+          });
+          return NextResponse.json({ ok: true, cloudPickSynced: pickedApp.slug });
         }
 
         if (data === "adm_vip_list") {
@@ -2920,7 +3178,36 @@ export async function POST(req: Request) {
             return NextResponse.json({ ok: true, cloudChannelSynced: matchedApp.slug, batchCount: batchItems.length });
           }
         } else {
-          const candidateNames = candidates.slice(0, 3).map((c) => `• ${escapeHtml(c.name)}`).join("\n");
+          const topCandidates = candidates.slice(0, 5);
+          if (supabaseCloud && topCandidates.length > 0) {
+            await supabaseCloud.from("site_settings").upsert(
+              {
+                setting_key: `cloud_pick_${adminChatId}`,
+                setting_value: {
+                  extractedFileName,
+                  extractedSize,
+                  extractedUrl,
+                  versionName: parsedFile.versionName,
+                  versionCode: parsedFile.versionCode,
+                  updatedAt: new Date().toISOString(),
+                },
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "setting_key" }
+            );
+          }
+
+          const candidateNames = topCandidates.map((c) => `• ${escapeHtml(c.name)}`).join("\n");
+          const candidateButtons: Array<Array<{ text: string; callback_data: string }>> = topCandidates.map((c) => [
+            {
+              text: `✅ ${c.name.length > 34 ? `${c.name.slice(0, 33)}…` : c.name}`,
+              callback_data: `cloud_pick:${c.id}`,
+            },
+          ]);
+          if (candidateButtons.length > 0) {
+            candidateButtons.push([{ text: "❌ Dismiss", callback_data: "cloud_pick_dismiss" }]);
+          }
+
           await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -2930,10 +3217,15 @@ export async function POST(req: Request) {
                 `⚠️ <b>Cloud Channel Link Detected (No App Match)</b>\n\n` +
                 `📁 <b>File:</b> <code>${escapeHtml(extractedFileName)}</code>\n` +
                 `🔗 <b>Link:</b> <code>${escapeHtml(extractedUrl)}</code>\n` +
-                (candidateNames ? `\n<b>Closest matches:</b>\n${candidateNames}\n` : "") +
+                (candidateNames
+                  ? `\n<b>Tap a closest match below to sync this link:</b>\n${candidateNames}\n`
+                  : "") +
                 `\n<i>Tip: Use /pc Name | Version | Link to create it quickly.</i>`
               ),
               parse_mode: "HTML",
+              ...(candidateButtons.length > 0
+                ? { reply_markup: { inline_keyboard: candidateButtons } }
+                : {}),
             }),
           }).catch(() => {});
 

@@ -1,0 +1,14 @@
+name: Scheduled Posts & Radar Cron
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-cron:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger AWTMods check-updates cron
+        run: |
+          curl -fsSL "https://www.awtmods.in/api/cron/check-updates?limit=25" -o /dev/null

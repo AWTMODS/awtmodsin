@@ -113,11 +113,16 @@ export async function processDueScheduledPosts(): Promise<{
 }> {
   const posts = await getScheduledPosts();
   const now = Date.now();
-  const duePosts = posts.filter((p) => p.status === "pending" && new Date(p.scheduledFor).getTime() <= now);
+  const duePosts = posts
+    .filter((p) => p.status === "pending" && new Date(p.scheduledFor).getTime() <= now)
+    .sort((a, b) => new Date(a.scheduledFor).getTime() - new Date(b.scheduledFor).getTime());
 
   if (duePosts.length === 0) {
     return { executed: 0, results: [] };
   }
+
+  // Publish at most 1 due post per cron run (oldest due first) to prevent burst-posting
+  const batchToRun = duePosts.slice(0, 1);
 
   const settings = await getSiteSettings();
   const token = settings.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN;
@@ -126,7 +131,7 @@ export async function processDueScheduledPosts(): Promise<{
   const results: { appName: string; success: boolean; error?: string }[] = [];
   const updatedPosts = [...posts];
 
-  for (const post of duePosts) {
+  for (const post of batchToRun) {
     try {
       const app = await getApplicationById(post.appId);
       if (!app) {

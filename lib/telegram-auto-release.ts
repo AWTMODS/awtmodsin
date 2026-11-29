@@ -166,27 +166,49 @@ export async function matchApplicationByApk(
   const supabase = getDbClient();
   if (!supabase) return { matchedApp: null, candidates: [] };
 
-  // 0. Exact package_name match when filename includes "<pkg> Patched-byawtmods.apk" or "_<pkg>_Patched.apk"
-  const pkgMatch = fileName.match(
-    /_([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)(?:[\s_-]*Patched(?:-byawtmods)?|\.apk)/i
+  // 0. Exact package_name match from filename (supports both dot-separated and DevUploads underscore-sanitized names)
+  const dotPkgMatch = fileName.match(
+    /_([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)(?=[\s_-]*Patched(?:[\s_-]*byawtmods)?|\.apk|$)/i
   );
-  if (pkgMatch?.[1]) {
+  const underscorePkgMatch = fileName.match(
+    /_[0-9]+_([a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+?)(?=[\s_-]*Patched(?:[\s_-]*byawtmods)?|\.apk|$)/i
+  );
+  const extractedPkg = dotPkgMatch?.[1] || underscorePkgMatch?.[1] || null;
+
+  if (extractedPkg) {
+    // In Postgres ILIKE, '_' matches any single char (including '.'), so com_rovio_angrybirdsfriends matches com.rovio.angrybirdsfriends
     const { data: exactPkg } = await supabase
       .from("applications")
       .select(`
         id, name, slug, icon_url, package_name, status,
         versions:application_versions(id, version_name, version_code, is_latest)
       `)
-      .ilike("package_name", pkgMatch[1])
+      .ilike("package_name", extractedPkg)
       .limit(1);
 
     if (exactPkg && exactPkg.length > 0) {
       return { matchedApp: exactPkg[0] as any, candidates: [exactPkg[0] as any] };
     }
+
+    // Fallback prefix match in case DevUploads truncated a long package name
+    if (extractedPkg.length >= 12) {
+      const { data: prefixPkg } = await supabase
+        .from("applications")
+        .select(`
+          id, name, slug, icon_url, package_name, status,
+          versions:application_versions(id, version_name, version_code, is_latest)
+        `)
+        .ilike("package_name", `${extractedPkg}%`)
+        .limit(3);
+
+      if (prefixPkg && prefixPkg.length === 1) {
+        return { matchedApp: prefixPkg[0] as any, candidates: [prefixPkg[0] as any] };
+      }
+    }
   }
 
   const baseName = fileName
-    .replace(/\s*Patched-byawtmods\.apk$/i, "")
+    .replace(/[\s_-]*Patched(?:[\s_-]*byawtmods)?\.apk$/i, "")
     .replace(/\.(apk|apks|xapk|zip|rar|7z|exe|dmg|pkg|msi)$/i, "")
     .replace(/[-_.]v[0-9]+.*$/i, "")
     .replace(/[-_.](mod|pro|premium|unlocked|plus|mini|patched|pre[-_.]?activated|windows|macos|win|mac|x64|arm64).*$/i, "");

@@ -2,13 +2,20 @@ name: Scheduled Posts & Radar Cron
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 jobs:
   trigger-cron:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger AWTMods check-updates cron
+      - name: Process due scheduled Telegram posts
         run: |
-          curl -fsSL "https://www.awtmods.in/api/cron/check-updates?limit=25" -o /dev/null
+          curl -fsSL "https://www.awtmods.in/api/cron/scheduled-posts" -o /dev/null
+
+      - name: Run hourly Play Store & Radar update check
+        run: |
+          MIN=$(date -u +%M)
+          if [ "$MIN" -lt 5 ]; then
+            curl -fsSL "https://www.awtmods.in/api/cron/check-updates?limit=25" -o /dev/null
+          fi

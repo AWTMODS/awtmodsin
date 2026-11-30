@@ -90,10 +90,10 @@ export function parseApkReleaseInfo(
   let versionName = "v1.0.0";
   let hasFoundVersion = false;
 
-  // Pattern A: Filename has _v1, -v1.0, _v17, .v2.5
-  const fnVMatch = fileName.match(/[-_.]v([0-9]+(?:\.[0-9]+)*)/i);
+  // Pattern A: Filename has _v1, -v1.0, _v17, .v2.5, or DevUploads underscore _v13_2_2_2 (stopping before _<versionCode>_<pkg>)
+  const fnVMatch = fileName.match(/[-_.]v([0-9]+(?:[._][0-9]+)*)(?=_[0-9]+_[a-zA-Z]|[-_.]|$)/i);
   if (fnVMatch) {
-    versionName = `v${fnVMatch[1]}`;
+    versionName = `v${fnVMatch[1].replace(/_/g, ".")}`;
     hasFoundVersion = true;
   }
 
@@ -167,13 +167,12 @@ export async function matchApplicationByApk(
   if (!supabase) return { matchedApp: null, candidates: [] };
 
   // 0. Exact package_name match from filename (supports both dot-separated and DevUploads underscore-sanitized names)
-  const dotPkgMatch = fileName.match(
-    /_([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)(?=[\s_-]*Patched(?:[\s_-]*byawtmods)?|\.apk|$)/i
-  );
-  const underscorePkgMatch = fileName.match(
-    /_[0-9]+_([a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+?)(?=[\s_-]*Patched(?:[\s_-]*byawtmods)?|\.apk|$)/i
-  );
-  const extractedPkg = dotPkgMatch?.[1] || underscorePkgMatch?.[1] || null;
+  const strippedFileName = fileName
+    .replace(/(?:[\s_-]*Patched(?:[\s_-]*byawtmods)?)?\.(?:apk|apks|xapk|zip|rar|7z|exe|dmg|pkg|msi)$/i, "")
+    .trim();
+  const pkgAfterCodeMatch = strippedFileName.match(/_[0-9]+_([a-zA-Z][a-zA-Z0-9_.]*)$/i);
+  const trailingDotPkgMatch = strippedFileName.match(/_([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)$/i);
+  const extractedPkg = pkgAfterCodeMatch?.[1] || trailingDotPkgMatch?.[1] || null;
 
   if (extractedPkg) {
     // In Postgres ILIKE, '_' matches any single char (including '.'), so com_rovio_angrybirdsfriends matches com.rovio.angrybirdsfriends

@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Clock, Send, Trash2, RefreshCw, CheckCircle2, Calendar, ExternalLink, Pencil, Check, X, Edit } from "lucide-react";
+import { Clock, Send, Trash2, RefreshCw, CheckCircle2, Calendar, ExternalLink, Pencil, Check, X, Edit, History, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import type { ScheduledPost } from "@/lib/telegram-scheduler";
@@ -19,6 +19,7 @@ export function DashboardScheduledPostsWidget({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDateTime, setEditDateTime] = useState("");
+  const [showAllHistory, setShowAllHistory] = useState(false);
 
   useEffect(() => {
     setPosts(initialPosts);
@@ -87,7 +88,10 @@ export function DashboardScheduledPostsWidget({
   };
 
   const pendingPosts = posts.filter((p) => p.status === "pending");
-  const recentCompleted = posts.filter((p) => p.status === "published").slice(0, 3);
+  const pastHistory = posts
+    .filter((p) => p.status === "published" || p.status === "cancelled")
+    .sort((a, b) => new Date(b.scheduledFor).getTime() - new Date(a.scheduledFor).getTime());
+  const recentCompleted = pastHistory.filter((p) => p.status === "published").slice(0, 3);
 
   const formatIstTime = (iso: string) => {
     try {
@@ -323,19 +327,75 @@ export function DashboardScheduledPostsWidget({
         </div>
       )}
 
-      {/* Recently Published via Schedule */}
-      {recentCompleted.length > 0 && (
-        <div className="pt-2 border-t border-border/40 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-          <span className="font-semibold text-foreground">Recently Sent:</span>
-          {recentCompleted.map((p) => (
-            <span
-              key={p.id}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted/50 border border-border/60"
+      {/* Recently Published & Full Past History */}
+      {pastHistory.length > 0 && (
+        <div className="pt-2 border-t border-border/40 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-foreground">Recently Sent:</span>
+              {recentCompleted.map((p) => (
+                <span
+                  key={p.id}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted/50 border border-border/60"
+                >
+                  <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                  {p.appName}
+                </span>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAllHistory((v) => !v)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border/70 bg-muted/40 hover:bg-muted text-foreground font-semibold transition-colors"
             >
-              <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-              {p.appName}
-            </span>
-          ))}
+              <History className="h-3 w-3 text-emerald-500" />
+              {showAllHistory ? "Hide History" : `View All History (${pastHistory.length})`}
+              {showAllHistory ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+            </button>
+          </div>
+
+          {showAllHistory && (
+            <div className="max-h-72 overflow-y-auto pr-1 space-y-1.5">
+              {pastHistory.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex items-center gap-2">
+                    {p.status === "published" ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/25 shrink-0">
+                        <CheckCircle2 className="h-2.5 w-2.5" />
+                        Sent
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/15 text-rose-400 border border-rose-500/25 shrink-0">
+                        <X className="h-2.5 w-2.5" />
+                        Cancelled
+                      </span>
+                    )}
+                    <Link
+                      href={`/apps/${p.appSlug.replace(/\.html$/, "")}.html`}
+                      target="_blank"
+                      className="font-semibold text-foreground hover:text-emerald-500 truncate transition-colors"
+                    >
+                      {p.appName}
+                    </Link>
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] text-muted-foreground shrink-0">
+                    <span>{formatIstTime(p.scheduledFor)}</span>
+                    <Link
+                      href={`/apps/${p.appSlug.replace(/\.html$/, "")}.html`}
+                      target="_blank"
+                      className="text-muted-foreground hover:text-foreground"
+                      title="Open live page"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -29,6 +29,7 @@ export async function GET(req: Request) {
     let targetVersionName: string | null = null;
     let workflowStatus: string | null = null;
     let siteVersionCode: number | null = null;
+    let siteVersionName: string | null = null;
 
     // 1. Check Radar Engine Full State (Modding Queue & Active Radar)
     const { data: engineDoc } = await supabase
@@ -92,8 +93,11 @@ export async function GET(req: Request) {
       if (latestVer?.version_code) {
         siteVersionCode = Number(latestVer.version_code);
       }
-      if (!targetVersionName && latestVer?.version_name) {
-        targetVersionName = String(latestVer.version_name).replace(/^v+/i, "").trim();
+      if (latestVer?.version_name) {
+        siteVersionName = String(latestVer.version_name).replace(/^v+/i, "").trim();
+      }
+      if (!targetVersionName && siteVersionName) {
+        targetVersionName = siteVersionName;
       }
     }
 
@@ -101,6 +105,7 @@ export async function GET(req: Request) {
       success: true,
       packageName: pkg,
       targetVersionName,
+      siteVersionName,
       siteVersionCode,
       workflowStatus,
     });

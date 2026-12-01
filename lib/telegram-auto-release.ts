@@ -158,6 +158,16 @@ export function parseApkReleaseInfo(
   };
 }
 
+// Extract Android package name from filename (supports both dot-separated and DevUploads underscore-sanitized names)
+export function extractPackageNameFromFilename(fileName: string): string | null {
+  const strippedFileName = fileName
+    .replace(/(?:[\s_-]*Patched(?:[\s_-]*byawtmods)?)?\.(?:apk|apks|xapk|zip|rar|7z|exe|dmg|pkg|msi)$/i, "")
+    .trim();
+  const pkgAfterCodeMatch = strippedFileName.match(/_[0-9]+_([a-zA-Z][a-zA-Z0-9_.]*)$/i);
+  const trailingDotPkgMatch = strippedFileName.match(/_([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)$/i);
+  return pkgAfterCodeMatch?.[1] || trailingDotPkgMatch?.[1] || null;
+}
+
 // Smart App Matcher in Supabase
 export async function matchApplicationByApk(
   fileName: string,
@@ -167,12 +177,7 @@ export async function matchApplicationByApk(
   if (!supabase) return { matchedApp: null, candidates: [] };
 
   // 0. Exact package_name match from filename (supports both dot-separated and DevUploads underscore-sanitized names)
-  const strippedFileName = fileName
-    .replace(/(?:[\s_-]*Patched(?:[\s_-]*byawtmods)?)?\.(?:apk|apks|xapk|zip|rar|7z|exe|dmg|pkg|msi)$/i, "")
-    .trim();
-  const pkgAfterCodeMatch = strippedFileName.match(/_[0-9]+_([a-zA-Z][a-zA-Z0-9_.]*)$/i);
-  const trailingDotPkgMatch = strippedFileName.match(/_([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)$/i);
-  const extractedPkg = pkgAfterCodeMatch?.[1] || trailingDotPkgMatch?.[1] || null;
+  const extractedPkg = extractPackageNameFromFilename(fileName);
 
   if (extractedPkg) {
     // In Postgres ILIKE, '_' matches any single char (including '.'), so com_rovio_angrybirdsfriends matches com.rovio.angrybirdsfriends

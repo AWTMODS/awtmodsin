@@ -9,6 +9,8 @@ import {
   parseApkReleaseInfo,
   matchApplicationByApk,
   executeAutoApkRelease,
+  extractPackageNameFromFilename,
+  detectHostingProvider,
 } from "@/lib/telegram-auto-release";
 
 function escapeHtml(text: string | null | undefined): string {
@@ -1336,7 +1338,7 @@ export async function POST(req: Request) {
           }
         }
 
-        if (data === "cloud_pick_dismiss" || data.startsWith("cloud_pick:")) {
+        if (data === "cloud_pick_dismiss" || data === "cloud_scrape_pkg" || data.startsWith("cloud_pick:")) {
           const supabasePick = getDbClient();
           const pickKey = `cloud_pick_${adminChatId}`;
           const { data: pickRow } = supabasePick
@@ -1367,8 +1369,169 @@ export async function POST(req: Request) {
             return NextResponse.json({ ok: true });
           }
 
-          const pickedAppId = data.slice("cloud_pick:".length);
           const pickPayload = pickRow?.setting_value;
+
+          if (data === "cloud_scrape_pkg") {
+            const targetPkg = pickPayload?.detectedPkg;
+            if (!targetPkg || !pickPayload?.extractedUrl) {
+              await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  callback_query_id: cq.id,
+                  text: "⚠️ Pending package/link expired.",
+                  show_alert: true,
+                }),
+              }).catch(() => {});
+              return NextResponse.json({ ok: true });
+            }
+
+            try {
+              const mod = await import("google-play-scraper");
+              const gplay = (mod as any).default || mod;
+              const playData = await gplay.app({ appId: targetPkg });
+              const categories = await getCategories();
+              const genre = String(playData?.genre || "").toLowerCase();
+              const genreId = String(playData?.genreId || "").toLowerCase();
+              const matchedCategory =
+                categories.find((c) => genreId.startsWith("game") && c.slug === "games") ||
+                categories.find((c) => genre.includes("music") && c.slug === "music-audio") ||
+                categories.find((c) => genre.includes("video") && c.slug === "media-video") ||
+                categories.find((c) => genre.includes("photo") && c.slug === "photography") ||
+                categories.find((c) => genre.includes("social") && c.slug === "social") ||
+                categories.find((c) => genre.includes("communication") && c.slug === "communication") ||
+                categories.find((c) => genre.includes("productivity") && c.slug === "productivity") ||
+                categories.find((c) => c.slug === "tools") ||
+                categories[0];
+
+              const title = String(playData?.title || targetPkg).trim();
+              const baseSlug = title
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "-")
+                .replace(/^-+|-+$/g, "")
+                .slice(0, 68);
+              const slug = `${baseSlug}-mod-${Date.now().toString().slice(-3)}`;
+              const { provider, mirrorName } = detectHostingProvider(pickPayload.extractedUrl);
+              const verName =
+                pickPayload.versionName && pickPayload.versionName !== "v1.0.0"
+                  ? pickPayload.versionName
+                  : playData?.version
+                  ? `v${String(playData.version).replace(/^v/i, "")}`
+                  : "Latest";
+
+              const createdApp = await createApplication({
+                name: `${title} MOD APK (Premium Unlocked)`,
+                slug,
+                package_name: playData?.appId || targetPkg,
+                developer: "Aadith C V",
+                category_id: matchedCategory?.id,
+                platform: "android",
+                short_description:
+                  playData?.summary ||
+                  `Download ${title} MOD APK with Premium features unlocked and ads removed.`,
+                description:
+                  playData?.description ||
+                  `### Overview\n${title} MOD APK provides full premium unlocked features.`,
+                icon_url: playData?.icon || "/icons/default-app.png",
+                banner_url: playData?.headerImage || null,
+                android_requirement: playData?.androidVersion
+                  ? `Android ${playData.androidVersion}+`
+                  : "Android 7.0+",
+                status: "published",
+                screenshots: Array.isArray(playData?.screenshots)
+                  ? playData.screenshots.slice(0, 5)
+                  : [],
+                mod_features: [
+                  "Premium / VIP Features Unlocked",
+                  "Audio & Visual Ads Removed",
+                  "Clean & Verified APK (Safe to Install)",
+                ],
+                version: {
+                  version_name: verName,
+                  version_code: pickPayload.versionCode > 0 ? pickPayload.versionCode : 1,
+                  file_size: pickPayload.extractedSize || "Varies with device",
+                  architecture: "Universal (arm64-v8a + armeabi-v7a)",
+                  android_requirement: playData?.androidVersion
+                    ? `Android ${playData.androidVersion}+`
+                    : "Android 7.0+",
+                  status: "published",
+                  download_sources: [
+                    {
+                      download_type: "external",
+                      hosting_provider: provider,
+                      download_url: pickPayload.extractedUrl,
+                      mirror_name: mirrorName,
+                      is_primary: true,
+                      is_active: true,
+                    },
+                  ],
+                },
+              });
+
+              purgeAppCaches(createdApp.slug);
+
+              await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  callback_query_id: cq.id,
+                  text: `✨ Scraped & synced ${title}!`,
+                }),
+              }).catch(() => {});
+
+              if (cq.message?.message_id) {
+                await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ chat_id: adminChatId, message_id: cq.message.message_id }),
+                }).catch(() => {});
+              }
+
+              const siteUrl = settings.siteUrl || "https://www.awtmods.in";
+              const liveAppUrl = `${siteUrl}/apps/${cleanAppSlug(createdApp.slug)}.html`;
+              await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  chat_id: adminChatId,
+                  text: (
+                    `✨ <b>SCRAPED FROM PLAY STORE &amp; SYNCED LIVE!</b>\n\n` +
+                    `📱 <b>App:</b> <b>${escapeHtml(createdApp.name)}</b> (${escapeHtml(verName)})\n` +
+                    `🆔 <b>Package:</b> <code>${escapeHtml(createdApp.package_name)}</code>\n` +
+                    `📦 <b>Size:</b> <code>${escapeHtml(pickPayload.extractedSize || "Latest")}</code>\n` +
+                    `🔗 <b>Link:</b> <code>${escapeHtml(pickPayload.extractedUrl)}</code>`
+                  ),
+                  parse_mode: "HTML",
+                  reply_markup: {
+                    inline_keyboard: [
+                      [
+                        { text: "🚀 Post to Telegram Now", callback_data: `broadcast:${createdApp.id}` },
+                        { text: "🌐 View Live App", url: liveAppUrl },
+                      ],
+                      [
+                        { text: "📅 Auto-Spread (+1h After Last)", callback_data: `sched_do:${createdApp.id}:spread` },
+                        { text: "⏭️ Skip", callback_data: `sched_skip:${createdApp.id}` },
+                      ],
+                    ],
+                  },
+                }),
+              }).catch(() => {});
+              return NextResponse.json({ ok: true, cloudScrapedPkg: createdApp.slug });
+            } catch (scrapeErr: any) {
+              await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  callback_query_id: cq.id,
+                  text: `❌ Play Store scrape failed for ${targetPkg}`,
+                  show_alert: true,
+                }),
+              }).catch(() => {});
+              return NextResponse.json({ ok: false, error: scrapeErr?.message });
+            }
+          }
+
+          const pickedAppId = data.slice("cloud_pick:".length);
           const pickedApp = await getApplicationById(pickedAppId);
 
           if (!pickedApp || !pickPayload?.extractedUrl) {
@@ -3179,7 +3342,14 @@ export async function POST(req: Request) {
           }
         } else {
           const topCandidates = candidates.slice(0, 5);
-          if (supabaseCloud && topCandidates.length > 0) {
+          const rawExtractedPkg = extractPackageNameFromFilename(extractedFileName);
+          const detectedPkg = rawExtractedPkg
+            ? rawExtractedPkg.includes(".")
+              ? rawExtractedPkg
+              : rawExtractedPkg.replace(/_/g, ".")
+            : null;
+
+          if (supabaseCloud && (topCandidates.length > 0 || detectedPkg)) {
             await supabaseCloud.from("site_settings").upsert(
               {
                 setting_key: `cloud_pick_${adminChatId}`,
@@ -3187,6 +3357,7 @@ export async function POST(req: Request) {
                   extractedFileName,
                   extractedSize,
                   extractedUrl,
+                  detectedPkg,
                   versionName: parsedFile.versionName,
                   versionCode: parsedFile.versionCode,
                   updatedAt: new Date().toISOString(),
@@ -3204,6 +3375,14 @@ export async function POST(req: Request) {
               callback_data: `cloud_pick:${c.id}`,
             },
           ]);
+          if (detectedPkg) {
+            candidateButtons.push([
+              {
+                text: `✨ Scrape Play Store & Sync (${detectedPkg.length > 22 ? `${detectedPkg.slice(0, 21)}…` : detectedPkg})`,
+                callback_data: "cloud_scrape_pkg",
+              },
+            ]);
+          }
           if (candidateButtons.length > 0) {
             candidateButtons.push([{ text: "❌ Dismiss", callback_data: "cloud_pick_dismiss" }]);
           }
@@ -3216,11 +3395,12 @@ export async function POST(req: Request) {
               text: (
                 `⚠️ <b>Cloud Channel Link Detected (No App Match)</b>\n\n` +
                 `📁 <b>File:</b> <code>${escapeHtml(extractedFileName)}</code>\n` +
+                (detectedPkg ? `🆔 <b>Package:</b> <code>${escapeHtml(detectedPkg)}</code>\n` : "") +
                 `🔗 <b>Link:</b> <code>${escapeHtml(extractedUrl)}</code>\n` +
                 (candidateNames
                   ? `\n<b>Tap a closest match below to sync this link:</b>\n${candidateNames}\n`
                   : "") +
-                `\n<i>Tip: Use /pc Name | Version | Link to create it quickly.</i>`
+                `\n<i>Tip: Tap ✨ Scrape Play Store &amp; Sync above, or use /pc Name | Version | Link.</i>`
               ),
               parse_mode: "HTML",
               ...(candidateButtons.length > 0

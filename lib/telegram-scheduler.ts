@@ -1,4 +1,4 @@
-import { getDbClient, getApplicationById, getSiteSettings, invalidateDbCache } from "./db";
+import { getDbClient, getApplicationById, getSiteSettings, invalidateDbCache, autoCompleteMatchingRequests } from "./db";
 import { broadcastToTelegram } from "./telegram-broadcast";
 import { getSubscribersForApp } from "./telegram-vip";
 
@@ -159,6 +159,7 @@ export async function processDueScheduledPosts(): Promise<{
         if (targetIndex >= 0) {
           updatedPosts[targetIndex] = { ...updatedPosts[targetIndex], status: "published" };
         }
+        await autoCompleteMatchingRequests(app.name, app.package_name, app.slug).catch(() => {});
 
         // Notify subscribers of update
         if (token) {

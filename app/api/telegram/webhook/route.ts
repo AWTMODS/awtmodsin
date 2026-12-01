@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
-import { getSiteSettings, getApplicationBySlug, getApplicationById, getApplications, getCategories, createApplication, getDbClient, invalidateDbCache, getSiteStats, createModRequest, deleteApplication } from "@/lib/db";
+import { getSiteSettings, getApplicationBySlug, getApplicationById, getApplications, getCategories, createApplication, getDbClient, invalidateDbCache, getSiteStats, createModRequest, deleteApplication, autoCompleteMatchingRequests } from "@/lib/db";
 import { isUserVip, recordUserInteraction, activateUserVip } from "@/lib/telegram-vip";
 import { broadcastToTelegram } from "@/lib/telegram-broadcast";
 import { checkAndMarkTelegramUpdate } from "@/lib/telegram-dedup";
@@ -431,6 +431,7 @@ async function syncCloudChannelLinkToApp(params: {
     .eq("id", matchedApp.id);
 
   purgeAppCaches(matchedApp.slug);
+  await autoCompleteMatchingRequests(matchedApp.name, matchedApp.package_name, matchedApp.slug).catch(() => {});
 
   try {
     const pkgLower = (matchedApp.package_name || "").toLowerCase();
@@ -1469,6 +1470,7 @@ export async function POST(req: Request) {
               });
 
               purgeAppCaches(createdApp.slug);
+              await autoCompleteMatchingRequests(createdApp.name, createdApp.package_name, createdApp.slug).catch(() => {});
 
               await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
                 method: "POST",
@@ -1958,6 +1960,7 @@ export async function POST(req: Request) {
             const bRes = await broadcastToTelegram({ app, force: true }).catch((err) =>
               console.warn("Broadcast callback err:", err)
             );
+            await autoCompleteMatchingRequests(app.name, app.package_name, app.slug).catch(() => {});
 
             const channelId = settings.telegramChannelId || "@awtmods";
             const channelClean = channelId.replace(/^@/, "");
@@ -3183,6 +3186,7 @@ export async function POST(req: Request) {
               .eq("id", matchedApp.id);
 
             purgeAppCaches(matchedApp.slug);
+  await autoCompleteMatchingRequests(matchedApp.name, matchedApp.package_name, matchedApp.slug).catch(() => {});
 
             // Auto-resolve from Play Store Radar if tracked
             try {

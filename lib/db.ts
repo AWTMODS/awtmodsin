@@ -1630,6 +1630,74 @@ export async function updateModRequestStatus(
   return false;
 }
 
+export async function autoCompleteMatchingRequests(
+  appName: string,
+  packageName: string | undefined,
+  completedAppSlug: string
+): Promise<number> {
+  const allRequests = await getModRequests();
+  const cleanApp = appName
+    .toLowerCase()
+    .replace(/\b(mod|apk|premium|unlocked|pro|vip|pre-activated|for pc|mac)\b/gi, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  const cleanPkg = (packageName || "").trim().toLowerCase();
+
+  let matchedCount = 0;
+  const updatedList = allRequests.map((r) => {
+    if (r.status === "completed") return r;
+    const reqPkg = (r.package_name || "").trim().toLowerCase();
+    const cleanReq = (r.app_name || "")
+      .toLowerCase()
+      .replace(/\b(mod|apk|premium|unlocked|pro|vip)\b/gi, "")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+
+    const pkgMatches = Boolean(cleanPkg && reqPkg && cleanPkg === reqPkg);
+    const nameMatches =
+      cleanReq.length >= 3 &&
+      cleanApp.length >= 3 &&
+      (cleanApp === cleanReq || cleanApp.includes(cleanReq) || cleanReq.includes(cleanApp));
+
+    if (pkgMatches || nameMatches) {
+      matchedCount++;
+      return {
+        ...r,
+        status: "completed" as const,
+        completed_app_slug: completedAppSlug,
+      };
+    }
+    return r;
+  });
+
+  if (matchedCount === 0) return 0;
+  memoryModRequests = updatedList;
+
+  const supabase = getDbClient();
+  if (supabase) {
+    try {
+      await supabase
+        .from("site_settings")
+        .upsert(
+          {
+            setting_key: "community_mod_requests",
+            setting_value: updatedList,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "setting_key" }
+        );
+      try {
+        const { revalidatePath } = await import("next/cache");
+        revalidatePath("/requests");
+        revalidatePath("/admin/requests");
+      } catch {}
+    } catch (err) {
+      console.error("autoCompleteMatchingRequests error:", err);
+    }
+  }
+  return matchedCount;
+}
+
 export async function deleteModRequest(id: string): Promise<boolean> {
   const allRequests = await getModRequests();
   const updatedList = allRequests.filter((r) => r.id !== id);

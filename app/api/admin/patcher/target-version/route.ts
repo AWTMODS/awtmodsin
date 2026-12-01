@@ -30,6 +30,7 @@ export async function GET(req: Request) {
     let workflowStatus: string | null = null;
     let siteVersionCode: number | null = null;
     let siteVersionName: string | null = null;
+    let hasRealRelease = false;
 
     // 1. Check Radar Engine Full State (Modding Queue & Active Radar)
     const { data: engineDoc } = await supabase
@@ -79,10 +80,10 @@ export async function GET(req: Request) {
       }
     }
 
-    // 3. Check existing site application_versions for latest version_code
+    // 3. Check existing site application_versions for latest version_code & real download mirror
     const { data: appRow } = await supabase
       .from("applications")
-      .select("id, versions:application_versions(version_name, version_code, is_latest)")
+      .select("id, status, versions:application_versions(version_name, version_code, is_latest, status, download_sources(download_url, is_active))")
       .ilike("package_name", pkg)
       .maybeSingle();
 
@@ -99,6 +100,20 @@ export async function GET(req: Request) {
       if (!targetVersionName && siteVersionName) {
         targetVersionName = siteVersionName;
       }
+
+      const sources = Array.isArray(latestVer?.download_sources) ? latestVer.download_sources : [];
+      const hasRealMirror = sources.some((s: any) => {
+        if (s?.is_active === false) return false;
+        const u = String(s?.download_url || "").trim().toLowerCase().replace(/\/+$/, "");
+        if (!u || u === "https://t.me/awtmods" || u === "http://t.me/awtmods") return false;
+        return u.startsWith("http://") || u.startsWith("https://");
+      });
+      hasRealRelease = Boolean(
+        appRow.status === "published" &&
+          latestVer?.status !== "draft" &&
+          (siteVersionCode || 0) > 1 &&
+          hasRealMirror
+      );
     }
 
     return NextResponse.json({
@@ -107,6 +122,7 @@ export async function GET(req: Request) {
       targetVersionName,
       siteVersionName,
       siteVersionCode,
+      hasRealRelease,
       workflowStatus,
     });
   } catch (err: any) {

@@ -12,6 +12,22 @@ export function cleanVersionString(v: string | null | undefined): string {
     .replace(/^\.+|\.+$/g, "");
 }
 
+export function isPlaceholderVersion(v: string | null | undefined): boolean {
+  const clean = String(v || "")
+    .trim()
+    .replace(/^v+/i, "")
+    .trim();
+  if (!clean) return true;
+  const upper = clean.toUpperCase();
+  return (
+    upper === "1.0.0" ||
+    upper === "1.0" ||
+    upper.includes("LATEST") ||
+    upper.includes("VARY") ||
+    upper.includes("VARIES WITH DEVICE")
+  );
+}
+
 /**
  * Returns:
  *  1 if v1 > v2 (v1 is newer)
@@ -23,11 +39,14 @@ export function compareVersions(v1: string | null | undefined, v2: string | null
   if (!v1) return -1;
   if (!v2) return 1;
 
-  // Ignore non-comparable strings
+  // Treat "VARY" / "LATEST" placeholders as older than any real numeric version
   const upper1 = v1.toUpperCase();
   const upper2 = v2.toUpperCase();
-  if (upper1.includes("VARY") || upper2.includes("VARY")) return 0;
-  if (upper1.includes("LATEST") || upper2.includes("LATEST")) return 0;
+  const isUnversioned1 = upper1.includes("VARY") || upper1.includes("LATEST") || upper1.includes("VARIES WITH DEVICE");
+  const isUnversioned2 = upper2.includes("VARY") || upper2.includes("LATEST") || upper2.includes("VARIES WITH DEVICE");
+  if (isUnversioned1 && isUnversioned2) return 0;
+  if (isUnversioned1) return -1;
+  if (isUnversioned2) return 1;
 
   const clean1 = cleanVersionString(v1);
   const clean2 = cleanVersionString(v2);

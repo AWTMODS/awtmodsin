@@ -1,6 +1,6 @@
 import { revalidatePath } from "next/cache";
 import { getDbClient, getSiteSettings, getApplicationById } from "@/lib/db";
-import { isNewerVersion, compareVersions } from "./version-comparator";
+import { isNewerVersion, compareVersions, isPlaceholderVersion } from "./version-comparator";
 
 // Dynamic import helper for google-play-scraper
 async function getGPlay() {
@@ -11,14 +11,18 @@ async function getGPlay() {
 /**
  * Resolves the real version string when Google Play returns 'VARY' (Varies with device)
  */
-async function resolvePlayStoreVersion(
+export async function resolvePlayStoreVersion(
   gplay: any,
   appId: string,
   detail: any
 ): Promise<string | null> {
   const rawVer = detail?.version ? String(detail.version).trim() : "";
-  if (rawVer && rawVer !== "VARY" && rawVer !== "Varies with device") {
+  if (rawVer && !isPlaceholderVersion(rawVer) && rawVer !== "1.0.0" && rawVer !== "1.0") {
     return rawVer;
+  }
+  const cleanRaw = rawVer.replace(/^v+/i, "").trim();
+  if (cleanRaw === "1.0.0" || cleanRaw === "1.0") {
+    return cleanRaw;
   }
 
   // 1. Try finding version numbers in recentChanges (e.g. "v14.43.8", "Version 14.43.8")

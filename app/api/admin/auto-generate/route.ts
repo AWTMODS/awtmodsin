@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { getCategories, createApplication } from "@/lib/db";
 import { AppCategory } from "@/lib/types";
+import { resolvePlayStoreVersion } from "@/lib/playstore-radar";
 
 // Dynamic import for google-play-scraper in Next.js runtime
 async function getGPlay() {
@@ -463,10 +464,10 @@ ${pcFeatures.map((f) => `- **${f}**`).join("\n")}
     const categoryId = mapGenreToCategory(detail.genre, detail.genreId, categories);
     const modFeatures = generateModFeatures(cleanTitleBase, detail.genre || "");
 
-    const versionName =
-      detail.version && detail.version !== "VARY"
-        ? `v${detail.version}`
-        : "vLatest";
+    const resolvedVer = await resolvePlayStoreVersion(gplay, detail?.appId || appId, detail);
+    const versionName = resolvedVer
+      ? `v${resolvedVer.replace(/^v+/i, "")}`
+      : "vLatest";
 
     const fileSize =
       detail.size && detail.size !== "VARY"

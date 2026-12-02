@@ -1,6 +1,7 @@
 import { revalidatePath } from "next/cache";
 import { getCategories, createApplication, getApplicationBySlug, getDbClient, invalidateDbCache } from "@/lib/db";
 import { AppCategory, Application } from "@/lib/types";
+import { resolvePlayStoreVersion } from "@/lib/playstore-radar";
 
 function purgeAppCaches(slug?: string) {
   try {
@@ -203,10 +204,10 @@ export async function scrapeAndCreateFromPlayStore(
     const categoryId = mapGenreToCategory(detail.genre, detail.genreId, categories);
     const modFeatures = generateModFeatures(cleanTitleBase, detail.genre || "");
 
-    const versionName =
-      detail.version && detail.version !== "VARY"
-        ? `v${detail.version}`
-        : "vLatest";
+    const resolvedVer = await resolvePlayStoreVersion(gplay, appId, detail);
+    const versionName = resolvedVer
+      ? `v${resolvedVer.replace(/^v+/i, "")}`
+      : "vLatest";
 
     const fileSize =
       customSize ||

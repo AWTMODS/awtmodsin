@@ -12,6 +12,7 @@ import {
   mapGenreToCategory,
   generateModFeatures,
 } from "@/lib/playstore-auto-poster";
+import { resolvePlayStoreVersion } from "@/lib/playstore-radar";
 
 function purgeAppCaches(slug?: string) {
   try {
@@ -208,17 +209,18 @@ export async function scrapeAndCreateFromModUrl(
       if (pkgMatch) playPackageId = pkgMatch[1];
     }
 
+    let gplayInstance: any = null;
     let gplayDetail: any = null;
     if (playPackageId) {
       try {
-        const gplay = await getGPlay();
-        gplayDetail = await gplay.app({ appId: playPackageId });
+        gplayInstance = await getGPlay();
+        gplayDetail = await gplayInstance.app({ appId: playPackageId });
       } catch {}
     }
 
     // 5. Version Extraction
     let versionName = "vLatest";
-    if (jsonLd?.softwareVersion) {
+    if (jsonLd?.softwareVersion && !/varies|latest|vary/i.test(jsonLd.softwareVersion)) {
       versionName = jsonLd.softwareVersion.startsWith("v")
         ? jsonLd.softwareVersion
         : `v${jsonLd.softwareVersion}`;
@@ -228,8 +230,11 @@ export async function scrapeAndCreateFromModUrl(
       );
       if (verMatch) {
         versionName = `v${verMatch[1]}`;
-      } else if (gplayDetail?.version && gplayDetail.version !== "VARY") {
-        versionName = `v${gplayDetail.version}`;
+      } else if (gplayDetail && gplayInstance && playPackageId) {
+        const resolvedVer = await resolvePlayStoreVersion(gplayInstance, playPackageId, gplayDetail);
+        if (resolvedVer) {
+          versionName = `v${resolvedVer.replace(/^v+/i, "")}`;
+        }
       }
     }
 

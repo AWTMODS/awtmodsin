@@ -1,7 +1,7 @@
 import { getDbClient, getSiteSettings } from "./db";
-import { isNewerVersion, compareVersions } from "./version-comparator";
+import { isNewerVersion, compareVersions, isPlaceholderVersion } from "./version-comparator";
 import { revalidatePath } from "next/cache";
-import { getRadarState, saveRadarState } from "./playstore-radar";
+import { getRadarState, saveRadarState, resolvePlayStoreVersion } from "./playstore-radar";
 
 export type RadarWorkflowStatus =
   | "UPDATE_DETECTED"
@@ -163,61 +163,6 @@ function withRadarStateLock<T>(fn: () => Promise<T>): Promise<T> {
 async function getGPlay() {
   const mod = await import("google-play-scraper");
   return (mod as any).default || mod;
-}
-
-/**
- * Resolves the real version string when Google Play returns 'VARY' (Varies with device)
- */
-async function resolvePlayStoreVersion(
-  gplay: any,
-  appId: string,
-  detail: any
-): Promise<string | null> {
-  const rawVer = detail?.version ? String(detail.version).trim() : "";
-  if (rawVer && rawVer !== "VARY" && rawVer !== "Varies with device") {
-    return rawVer;
-  }
-
-  // 1. Try finding version numbers in recentChanges (e.g. "v14.43.8", "Version 14.43.8")
-  if (detail?.recentChanges) {
-    const match = String(detail.recentChanges).match(/v?(\d+\.\d+(?:\.\d+)+)/i);
-    if (match && match[1]) {
-      return match[1];
-    }
-  }
-
-  // 2. Fetch latest user reviews from Play Store where actual installed versions are recorded
-  try {
-    const revs = await Promise.race([
-      gplay.reviews({ appId, num: 15 }),
-      new Promise<any>((resolve) => setTimeout(() => resolve({ data: [] }), 2500)),
-    ]);
-    if (revs?.data && Array.isArray(revs.data)) {
-      const reviewVersions = revs.data
-        .map((r: any) => (r.version ? String(r.version).trim() : ""))
-        .filter((v: string) => v && !v.includes("VARY") && /\d+\.\d+/.test(v));
-
-      if (reviewVersions.length > 0) {
-        reviewVersions.sort((a: string, b: string) => compareVersions(b, a));
-        return reviewVersions[0];
-      }
-    }
-  } catch {
-    // fallback
-  }
-
-  // 3. Fallback to updated date YYYY.MM.DD
-  if (detail?.updated) {
-    const updateDate = new Date(detail.updated);
-    if (!isNaN(updateDate.getTime())) {
-      const yyyy = updateDate.getFullYear();
-      const mm = String(updateDate.getMonth() + 1).padStart(2, "0");
-      const dd = String(updateDate.getDate()).padStart(2, "0");
-      return `${yyyy}.${mm}.${dd}`;
-    }
-  }
-
-  return null;
 }
 
 /**
@@ -444,8 +389,8 @@ async function loadState(): Promise<RadarInMemoryState> {
       }
     }
 
-    // 4. Auto-repair any apps stuck with placeholder version ("1.0.0" / "1.0" / empty)
-    // using real latest version from application_versions or remarks
+    // 4. Auto-repair any apps stuck with placeholder version ("1.0.0" / "1.0" / "Latest" / "VARY" / empty)
+    // using real latest version from application_versions, remarks, or Google Play Store
     const placeholderApps = inMemoryState.apps.filter((a) =>
       isPlaceholderVersion(a.current_play_store_version)
     );
@@ -454,7 +399,7 @@ async function loadState(): Promise<RadarInMemoryState> {
       const { data: catalogRows } = await supabase
         .from("applications")
         .select(
-          "id, package_name, slug, versions:application_versions(version_name, version_code, is_latest, created_at)"
+          "id, package_name, slug, versions:application_versions(id, version_name, version_code, is_latest, created_at)"
         );
 
       const byId = new Map<string, any>();
@@ -464,13 +409,15 @@ async function loadState(): Promise<RadarInMemoryState> {
         if (row?.package_name) byPkg.set(String(row.package_name).trim().toLowerCase(), row);
       }
 
+      const stillUnresolved: Array<{ app: RadarTrackedApp; matchedRow: any }> = [];
+
       for (const app of placeholderApps) {
         const rawId = (app.id || "").replace(/^radar-/i, "").toLowerCase();
         const pkgKey = (app.package_name || "").trim().toLowerCase();
         const matchedRow = byId.get(rawId) || (pkgKey ? byPkg.get(pkgKey) : undefined);
         let resolvedVer = pickLatestVersionName(matchedRow?.versions);
 
-        if (!resolvedVer) {
+        if (!resolvedVer || isPlaceholderVersion(resolvedVer)) {
           const latestRem = (inMemoryState.remarks || []).find(
             (r) => r.radar_app_id === app.id && r.remarks
           );
@@ -492,6 +439,58 @@ async function loadState(): Promise<RadarInMemoryState> {
             }
           }
           repaired = true;
+        } else if (app.package_name) {
+          stillUnresolved.push({ app, matchedRow });
+        }
+      }
+
+      // If catalog itself stored a placeholder like "vLatest", resolve real version from Play Store
+      if (stillUnresolved.length > 0) {
+        try {
+          const gplay = await getGPlay();
+          const batch = stillUnresolved.slice(0, 8);
+          await Promise.all(
+            batch.map(async ({ app, matchedRow }) => {
+              try {
+                const detail = await Promise.race([
+                  gplay.app({ appId: app.package_name, lang: "en", country: "in" }),
+                  new Promise<any>((resolve) => setTimeout(() => resolve(null), 3500)),
+                ]);
+                if (!detail) return;
+                const resolved = await resolvePlayStoreVersion(gplay, app.package_name, detail);
+                const cleanVer = resolved ? resolved.replace(/^v+/i, "").trim() : "";
+                if (!cleanVer || isPlaceholderVersion(cleanVer)) return;
+
+                app.current_play_store_version = cleanVer;
+                if (isPlaceholderVersion(app.last_detected_version)) {
+                  app.last_detected_version = cleanVer;
+                }
+                for (const c of inMemoryState.cycles || []) {
+                  if (c.radar_app_id === app.id && isPlaceholderVersion(c.target_play_store_version)) {
+                    c.target_play_store_version = cleanVer;
+                    c.mod_version = `${cleanVer} VIP Mod`;
+                  }
+                }
+                repaired = true;
+
+                // Also repair the placeholder application_versions row so the site & patcher agree
+                const versions = Array.isArray(matchedRow?.versions) ? matchedRow.versions : [];
+                const targetVerRow =
+                  versions.find((v: any) => v?.is_latest && isPlaceholderVersion(v?.version_name)) ||
+                  versions.find((v: any) => isPlaceholderVersion(v?.version_name));
+                if (targetVerRow?.id) {
+                  await supabase
+                    .from("application_versions")
+                    .update({ version_name: `v${cleanVer}` })
+                    .eq("id", targetVerRow.id);
+                }
+              } catch {
+                // ignore single app failure
+              }
+            })
+          );
+        } catch {
+          // ignore scraper failure
         }
       }
 
@@ -504,11 +503,6 @@ async function loadState(): Promise<RadarInMemoryState> {
   }
 
   return inMemoryState;
-}
-
-function isPlaceholderVersion(v?: string | null): boolean {
-  const clean = String(v || "").replace(/^v+/i, "").trim();
-  return !clean || clean === "1.0.0" || clean === "1.0";
 }
 
 function pickLatestVersionName(versions?: any[] | null): string | null {
@@ -1108,7 +1102,8 @@ export async function addRadarApp(data: {
     if (info) {
       name = info.title || name;
       iconUrl = info.icon || iconUrl;
-      version = info.version && info.version !== "Varies with device" ? info.version : "v1.0.0";
+      const resolved = await resolvePlayStoreVersion(gplay, pkg, info);
+      version = resolved ? resolved.replace(/^v+/i, "") : "1.0.0";
       dev = info.developer || dev;
       cat = info.genre || cat;
     }

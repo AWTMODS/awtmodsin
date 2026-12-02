@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDbClient } from "@/lib/db";
+import { isPlaceholderVersion } from "@/lib/version-comparator";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -60,13 +61,8 @@ export async function GET(req: Request) {
       workflowStatus = matchedRadarApp.workflow_status || null;
     }
 
-    const isPlaceholder = (v: string | null) => {
-      const c = (v || "").replace(/^v+/i, "").trim();
-      return !c || c === "1.0.0" || c === "1.0";
-    };
-
     // 2. Fallback / cross-check Play Store Radar State
-    if (isPlaceholder(targetVersionName)) {
+    if (isPlaceholderVersion(targetVersionName)) {
       const { data: radarDoc } = await supabase
         .from("site_settings")
         .select("setting_value")
@@ -81,7 +77,7 @@ export async function GET(req: Request) {
         const radarVer = String(matchedUpdate.playStoreVersion)
           .replace(/^v+/i, "")
           .trim();
-        if (!isPlaceholder(radarVer) || !targetVersionName) {
+        if (!isPlaceholderVersion(radarVer) || !targetVersionName) {
           targetVersionName = radarVer;
         }
         workflowStatus = workflowStatus || matchedUpdate.workflowStatus || null;
@@ -105,7 +101,7 @@ export async function GET(req: Request) {
       if (latestVer?.version_name) {
         siteVersionName = String(latestVer.version_name).replace(/^v+/i, "").trim();
       }
-      if (isPlaceholder(targetVersionName) && siteVersionName && (!isPlaceholder(siteVersionName) || !targetVersionName)) {
+      if (isPlaceholderVersion(targetVersionName) && siteVersionName && (!isPlaceholderVersion(siteVersionName) || !targetVersionName)) {
         targetVersionName = siteVersionName;
       }
 

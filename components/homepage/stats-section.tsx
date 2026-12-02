@@ -1,5 +1,4 @@
-import { formatNumber } from "@/lib/utils";
-import { Layers, Download, LayoutGrid, Clock } from "lucide-react";
+import { Layers, LayoutGrid, Clock } from "lucide-react";
 
 interface StatsProps {
   stats?: {
@@ -12,7 +11,6 @@ interface StatsProps {
 
 export function StatsSection({ stats }: StatsProps) {
   const totalApps = stats?.totalApps ?? 0;
-  const totalDownloads = stats?.totalDownloads ?? 0;
   const totalCategories = stats?.totalCategories ?? 0;
   const recentUpdates = stats?.recentUpdates ?? 0;
 
@@ -22,12 +20,6 @@ export function StatsSection({ stats }: StatsProps) {
       value: totalApps > 0 ? `${totalApps}+` : "0",
       sub: "Verified APKs",
       icon: Layers,
-    },
-    {
-      label: "Total Downloads",
-      value: formatNumber(totalDownloads),
-      sub: "All-time installs",
-      icon: Download,
     },
     {
       label: "App Categories",
@@ -46,7 +38,7 @@ export function StatsSection({ stats }: StatsProps) {
   return (
     <section className="py-10 border-b border-border/60 bg-secondary/30">
       <div className="container mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6">
           {statItems.map((item, idx) => {
             const Icon = item.icon;
             return (

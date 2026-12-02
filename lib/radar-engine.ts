@@ -6,6 +6,7 @@ import {
   saveRadarState,
   resolvePlayStoreVersion,
   fetchPlayStoreDetail,
+  decodeHtmlEntities,
 } from "./playstore-radar";
 
 export type RadarWorkflowStatus =
@@ -1751,7 +1752,7 @@ export async function runPlayStoreRadarScan(options?: {
           app,
           version: storeVersion,
           oldVersion: oldVer,
-          changelog: info.recentChanges,
+          changelog: decodeHtmlEntities(fetched.detail.recentChanges),
         });
       }
     } catch (err: any) {

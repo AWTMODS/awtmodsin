@@ -25,6 +25,7 @@ import {
   Monitor,
   Terminal,
   Zap,
+  Database,
 } from "lucide-react";
 import { Logo } from "@/components/layout/logo";
 import { cn } from "@/lib/utils";
@@ -46,6 +47,7 @@ const adminNavItems = [
   { name: "Radar & Scanner Logs", href: "/admin/radar/logs", icon: Terminal },
   { name: "Analytics", href: "/admin/analytics", icon: BarChart3 },
   { name: "Reports", href: "/admin/reports", icon: AlertTriangle },
+  { name: "Database & Failover", href: "/admin/infrastructure", icon: Database },
   { name: "Settings", href: "/admin/settings", icon: Settings },
   { name: "Admin Profile", href: "/admin/profile", icon: User },
 ];

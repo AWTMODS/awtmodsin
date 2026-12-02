@@ -29,22 +29,24 @@ function ensureNeonDnsFallback() {
   };
 }
 
-let sharedPool: Pool | null = null;
+const poolsByConnStr = new Map<string, Pool>();
 
-export function getNeonPool(): Pool | null {
-  const connStr = process.env.DATABASE_URL;
+export function getNeonPool(connectionStringOverride?: string): Pool | null {
+  const connStr = (connectionStringOverride || process.env.DATABASE_URL || "").trim();
   if (!connStr) return null;
-  if (!sharedPool) {
+  let pool = poolsByConnStr.get(connStr);
+  if (!pool) {
     ensureNeonDnsFallback();
-    sharedPool = new Pool({
+    pool = new Pool({
       connectionString: connStr,
       ssl: { rejectUnauthorized: false },
       max: 5,
       idleTimeoutMillis: 20000,
       connectionTimeoutMillis: 10000,
     });
+    poolsByConnStr.set(connStr, pool);
   }
-  return sharedPool;
+  return pool;
 }
 
 type RelationSpec = {
@@ -295,6 +297,8 @@ class NeonQueryBuilder {
         } else if (op === "neq") {
           sqlParts.push(`${quoteIdent(col)} IS DISTINCT FROM $P`);
           params.push(val);
+        } else if (op === "is" && val.toLowerCase() === "null") {
+          sqlParts.push(`${quoteIdent(col)} IS NULL`);
         }
       }
     }
@@ -508,8 +512,8 @@ class NeonQueryBuilder {
   }
 }
 
-export function createNeonCompatClient() {
-  const pool = getNeonPool();
+export function createNeonCompatClient(connectionStringOverride?: string) {
+  const pool = getNeonPool(connectionStringOverride);
   if (!pool) return null;
 
   return {

@@ -47,6 +47,11 @@ export function invalidateDbCache() {
 // Persistent singleton Supabase client with HTTP connection pooling
 let sharedSupabaseClient: any = null;
 
+export function resetDbClient(connStrOverride?: string) {
+  sharedSupabaseClient = connStrOverride ? createNeonCompatClient(connStrOverride) : null;
+  invalidateDbCache();
+}
+
 export function getDbClient() {
   if (sharedSupabaseClient) return sharedSupabaseClient;
 
@@ -96,6 +101,9 @@ export async function getAllPublishedAppsForSitemap(): Promise<Array<{ slug: str
   }
 }
 
+const APP_LIST_SELECT =
+  "id, name, slug, package_name, developer, category_id, platform, short_description, icon_url, android_requirement, is_featured, is_trending, status, rating, reviews_count, mod_features, created_at, updated_at, category:categories(*), versions:application_versions(*, download_sources(*))";
+
 export async function getApplications(options?: {
   categorySlug?: string;
   platform?: string;
@@ -112,7 +120,7 @@ export async function getApplications(options?: {
   // Do not serve cached results for admin queries (status: "all") so admin panel is always real-time live
   if (options?.status !== "all") {
     const cached = cachedAppsMap.get(cacheKey);
-    if (cached && now - cached.timestamp < 3000) {
+    if (cached && now - cached.timestamp < 60000) {
       return cached.data;
     }
   }
@@ -122,7 +130,7 @@ export async function getApplications(options?: {
   if (supabase) {
     try {
       let query = supabase.from("applications").select(
-        "*, category:categories(*), versions:application_versions(*, download_sources(*)), screenshots(*)",
+        APP_LIST_SELECT,
         { count: "exact" }
       );
 
@@ -526,12 +534,7 @@ export async function getTrendingAndroidApps(limit: number = 10): Promise<Applic
       // 2. Query all published Android applications (excluding platform = 'pc')
       const { data: appsData, error } = await supabase
         .from("applications")
-        .select(`
-          *,
-          category:categories(*),
-          versions:application_versions(*, download_sources(*)),
-          screenshots(*)
-        `)
+        .select(APP_LIST_SELECT)
         .eq("status", "published")
         .or("platform.eq.android,platform.is.null");
 
@@ -634,12 +637,7 @@ export async function getTrendingAndroidGames(limit: number = 10): Promise<Appli
       // Query published games
       const { data: appsData, error } = await supabase
         .from("applications")
-        .select(`
-          *,
-          category:categories(*),
-          versions:application_versions(*, download_sources(*)),
-          screenshots(*)
-        `)
+        .select(APP_LIST_SELECT)
         .eq("status", "published")
         .or("platform.eq.android,platform.is.null");
 
@@ -730,12 +728,7 @@ export async function getTrendingPCSoftware(limit: number = 10): Promise<Applica
       // Query published PC software
       const { data: appsData, error } = await supabase
         .from("applications")
-        .select(`
-          *,
-          category:categories(*),
-          versions:application_versions(*, download_sources(*)),
-          screenshots(*)
-        `)
+        .select(APP_LIST_SELECT)
         .eq("status", "published");
 
       if (!error && appsData) {

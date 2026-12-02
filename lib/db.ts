@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { createServerSupabaseClient } from "./supabase/server";
+import { createNeonCompatClient } from "./neon-compat";
 import { getEnv } from "./env";
 import {
   initialCategories,
@@ -48,6 +49,15 @@ let sharedSupabaseClient: any = null;
 
 export function getDbClient() {
   if (sharedSupabaseClient) return sharedSupabaseClient;
+
+  // Prefer direct Neon / Postgres connection when DATABASE_URL is configured
+  if (process.env.DATABASE_URL) {
+    const neonClient = createNeonCompatClient();
+    if (neonClient) {
+      sharedSupabaseClient = neonClient;
+      return sharedSupabaseClient;
+    }
+  }
 
   const url =
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
@@ -1354,21 +1364,33 @@ export async function getSiteSettings(): Promise<SiteSettings> {
 
   if (supabase) {
     try {
-      const { data, error } = await supabase.from("site_settings").select("*");
+      const { data, error } = await supabase
+        .from("site_settings")
+        .select("setting_key, setting_value")
+        .not("setting_key", "in", [
+          "radar_engine_full_state",
+          "playstore_radar_state",
+          "telegram_vip_users",
+          "telegram_scheduled_posts",
+          "community_mod_requests",
+          "telegram_processed_updates",
+        ]);
       if (!error && data && data.length > 0) {
         const settingsObj: any = { ...initialSiteSettings };
         data.forEach((row: any) => {
           settingsObj[row.setting_key] = row.setting_value;
         });
+        if (!settingsObj.telegramBotToken && process.env.TELEGRAM_BOT_TOKEN) {
+          settingsObj.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
+        }
         cachedSettings = { data: settingsObj, timestamp: now };
         return settingsObj;
       }
     } catch {
-      // Fallback
+      // Fallback (do not poison cache on transient Supabase error)
     }
   }
 
-  cachedSettings = { data: memorySettings, timestamp: now };
   return memorySettings;
 }
 
@@ -1377,10 +1399,16 @@ export async function updateSiteSettings(
 ): Promise<SiteSettings> {
   invalidateDbCache();
 
+  // Never overwrite existing secret tokens with empty strings when saving other settings
+  const safeUpdates: Partial<SiteSettings> = { ...updates };
+  if (safeUpdates.telegramBotToken === "") delete safeUpdates.telegramBotToken;
+  if (safeUpdates.telegramUserApiHash === "") delete safeUpdates.telegramUserApiHash;
+  if (safeUpdates.telegramUserSessionString === "") delete safeUpdates.telegramUserSessionString;
+
   // Optimistically synchronize in-memory settings & cache immediately
   memorySettings = {
     ...memorySettings,
-    ...updates,
+    ...safeUpdates,
   };
   cachedSettings = { data: memorySettings, timestamp: Date.now() };
 
@@ -1388,7 +1416,7 @@ export async function updateSiteSettings(
 
   if (supabase) {
     try {
-      const rows = Object.entries(updates).map(([key, value]) => ({
+      const rows = Object.entries(safeUpdates).map(([key, value]) => ({
         setting_key: key,
         setting_value: value,
       }));

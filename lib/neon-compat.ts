@@ -1,0 +1,542 @@
+import { Pool } from "pg";
+import dns from "dns";
+
+// Ensure local Windows dev environments with stale ISP DNS can still resolve *.neon.tech
+let dnsPatched = false;
+function ensureNeonDnsFallback() {
+  if (dnsPatched) return;
+  dnsPatched = true;
+  const origLookup = dns.lookup;
+  (dns as any).lookup = function (hostname: string, options: any, callback: any) {
+    if (typeof options === "function") {
+      callback = options;
+      options = {};
+    }
+    return (origLookup as any).call(dns, hostname, options, (err: any, address: any, family: any) => {
+      if (err && err.code === "ENOTFOUND" && hostname && hostname.includes("neon.tech")) {
+        const resolver = new dns.Resolver();
+        resolver.setServers(["8.8.8.8", "1.1.1.1"]);
+        return resolver.resolve4(hostname, (rErr, addrs) => {
+          if (rErr || !addrs || !addrs.length) return callback(err, address, family);
+          if (options && options.all) {
+            return callback(null, addrs.map((a) => ({ address: a, family: 4 })));
+          }
+          return callback(null, addrs[0], 4);
+        });
+      }
+      return callback(err, address, family);
+    });
+  };
+}
+
+let sharedPool: Pool | null = null;
+
+export function getNeonPool(): Pool | null {
+  const connStr = process.env.DATABASE_URL;
+  if (!connStr) return null;
+  if (!sharedPool) {
+    ensureNeonDnsFallback();
+    sharedPool = new Pool({
+      connectionString: connStr,
+      ssl: { rejectUnauthorized: false },
+      max: 5,
+      idleTimeoutMillis: 20000,
+      connectionTimeoutMillis: 10000,
+    });
+  }
+  return sharedPool;
+}
+
+type RelationSpec = {
+  alias: string;
+  table: string;
+  columns: string;
+  nested: RelationSpec[];
+};
+
+type FKRule = {
+  fromTable: string;
+  fromCol: string;
+  toTable: string;
+  toCol: string;
+  isMany: boolean; // true = parent has many children; false = child belongs to one parent
+};
+
+const FK_RULES: FKRule[] = [
+  { fromTable: "applications", fromCol: "category_id", toTable: "categories", toCol: "id", isMany: false },
+  { fromTable: "applications", fromCol: "id", toTable: "application_versions", toCol: "application_id", isMany: true },
+  { fromTable: "applications", fromCol: "id", toTable: "screenshots", toCol: "application_id", isMany: true },
+  { fromTable: "applications", fromCol: "id", toTable: "application_reviews", toCol: "application_id", isMany: true },
+  { fromTable: "application_versions", fromCol: "application_id", toTable: "applications", toCol: "id", isMany: false },
+  { fromTable: "application_versions", fromCol: "id", toTable: "download_sources", toCol: "version_id", isMany: true },
+  { fromTable: "download_sources", fromCol: "version_id", toTable: "application_versions", toCol: "id", isMany: false },
+];
+
+const JSONB_COLUMNS = new Set([
+  "setting_value",
+  "mod_features",
+  "details",
+  "tags",
+]);
+
+function splitTopLevel(str: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    if (ch === "," && depth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function parseSelectExpr(expr: string): { baseCols: string[]; relations: RelationSpec[] } {
+  const tokens = splitTopLevel(expr || "*");
+  const baseCols: string[] = [];
+  const relations: RelationSpec[] = [];
+
+  for (const tok of tokens) {
+    const parenIdx = tok.indexOf("(");
+    if (parenIdx > 0 && tok.endsWith(")")) {
+      const head = tok.slice(0, parenIdx).trim();
+      const inner = tok.slice(parenIdx + 1, -1).trim();
+      const [aliasPart, tablePart] = head.includes(":")
+        ? head.split(":").map((s) => s.trim())
+        : [head, head];
+      const cleanTable = tablePart.replace(/!inner$/i, "").trim();
+      const parsedInner = parseSelectExpr(inner);
+      relations.push({
+        alias: aliasPart,
+        table: cleanTable,
+        columns: parsedInner.baseCols.join(", ") || "*",
+        nested: parsedInner.relations,
+      });
+    } else {
+      baseCols.push(tok);
+    }
+  }
+  if (baseCols.length === 0) baseCols.push("*");
+  return { baseCols, relations };
+}
+
+function quoteIdent(name: string): string {
+  const clean = name.replace(/[^a-zA-Z0-9_]/g, "");
+  return `"${clean}"`;
+}
+
+function formatSqlCols(cols: string[]): string {
+  if (cols.length === 0 || (cols.length === 1 && cols[0] === "*")) return "*";
+  return cols.map((c) => (c === "*" ? "*" : quoteIdent(c))).join(", ");
+}
+
+function serializeValue(col: string, val: any): any {
+  if (val === undefined) return null;
+  if (val !== null && JSONB_COLUMNS.has(col)) {
+    return typeof val === "string" ? val : JSON.stringify(val);
+  }
+  return val;
+}
+
+class NeonQueryBuilder {
+  private pool: Pool;
+  private table: string;
+  private op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
+  private selectExpr = "*";
+  private selectCountMode: "exact" | null = null;
+  private selectHeadOnly = false;
+  private payload: any = null;
+  private onConflictCol: string | null = null;
+  private filters: Array<{ sql: string; params: any[] }> = [];
+  private orders: Array<{ col: string; asc: boolean }> = [];
+  private limitVal: number | null = null;
+  private offsetVal: number | null = null;
+  private singleMode: "none" | "single" | "maybeSingle" = "none";
+
+  constructor(pool: Pool, table: string) {
+    this.pool = pool;
+    this.table = table.replace(/[^a-zA-Z0-9_]/g, "");
+  }
+
+  select(columns = "*", opts?: { count?: "exact"; head?: boolean }) {
+    if (this.op === "select") {
+      this.selectExpr = columns || "*";
+    }
+    if (opts?.count === "exact") this.selectCountMode = "exact";
+    if (opts?.head) this.selectHeadOnly = true;
+    return this;
+  }
+
+  insert(rows: any) {
+    this.op = "insert";
+    this.payload = rows;
+    return this;
+  }
+
+  upsert(rows: any, opts?: { onConflict?: string }) {
+    this.op = "upsert";
+    this.payload = rows;
+    this.onConflictCol = opts?.onConflict || "id";
+    return this;
+  }
+
+  update(patch: Record<string, any>) {
+    this.op = "update";
+    this.payload = patch;
+    return this;
+  }
+
+  delete() {
+    this.op = "delete";
+    return this;
+  }
+
+  eq(col: string, val: any) {
+    if (val === null) {
+      this.filters.push({ sql: `${quoteIdent(col)} IS NULL`, params: [] });
+    } else {
+      this.filters.push({ sql: `${quoteIdent(col)} = $P`, params: [val] });
+    }
+    return this;
+  }
+
+  neq(col: string, val: any) {
+    if (val === null) {
+      this.filters.push({ sql: `${quoteIdent(col)} IS NOT NULL`, params: [] });
+    } else {
+      this.filters.push({ sql: `${quoteIdent(col)} IS DISTINCT FROM $P`, params: [val] });
+    }
+    return this;
+  }
+
+  gt(col: string, val: any) {
+    this.filters.push({ sql: `${quoteIdent(col)} > $P`, params: [val] });
+    return this;
+  }
+
+  gte(col: string, val: any) {
+    this.filters.push({ sql: `${quoteIdent(col)} >= $P`, params: [val] });
+    return this;
+  }
+
+  lt(col: string, val: any) {
+    this.filters.push({ sql: `${quoteIdent(col)} < $P`, params: [val] });
+    return this;
+  }
+
+  lte(col: string, val: any) {
+    this.filters.push({ sql: `${quoteIdent(col)} <= $P`, params: [val] });
+    return this;
+  }
+
+  like(col: string, pattern: string) {
+    this.filters.push({ sql: `${quoteIdent(col)} LIKE $P`, params: [pattern] });
+    return this;
+  }
+
+  ilike(col: string, pattern: string) {
+    this.filters.push({ sql: `${quoteIdent(col)} ILIKE $P`, params: [pattern] });
+    return this;
+  }
+
+  is(col: string, val: null | boolean) {
+    if (val === null) {
+      this.filters.push({ sql: `${quoteIdent(col)} IS NULL`, params: [] });
+    } else {
+      this.filters.push({ sql: `${quoteIdent(col)} IS ${val ? "TRUE" : "FALSE"}`, params: [] });
+    }
+    return this;
+  }
+
+  in(col: string, vals: any[]) {
+    if (!vals || vals.length === 0) {
+      this.filters.push({ sql: "FALSE", params: [] });
+    } else {
+      this.filters.push({ sql: `${quoteIdent(col)} = ANY($P)`, params: [vals] });
+    }
+    return this;
+  }
+
+  not(col: string, op: string, val: any) {
+    if (op === "is" && val === null) {
+      this.filters.push({ sql: `${quoteIdent(col)} IS NOT NULL`, params: [] });
+    } else if (op === "eq") {
+      this.filters.push({ sql: `${quoteIdent(col)} IS DISTINCT FROM $P`, params: [val] });
+    } else if (op === "in" && Array.isArray(val)) {
+      this.filters.push({ sql: `NOT (${quoteIdent(col)} = ANY($P))`, params: [val] });
+    }
+    return this;
+  }
+
+  or(expr: string) {
+    const clauses = splitTopLevel(expr);
+    const sqlParts: string[] = [];
+    const params: any[] = [];
+    for (const cl of clauses) {
+      const firstDot = cl.indexOf(".");
+      const secondDot = cl.indexOf(".", firstDot + 1);
+      if (firstDot > 0 && secondDot > firstDot) {
+        const col = cl.slice(0, firstDot).trim();
+        const op = cl.slice(firstDot + 1, secondDot).trim().toLowerCase();
+        const val = cl.slice(secondDot + 1).trim();
+        if (op === "ilike") {
+          sqlParts.push(`${quoteIdent(col)} ILIKE $P`);
+          params.push(val);
+        } else if (op === "eq") {
+          sqlParts.push(`${quoteIdent(col)} = $P`);
+          params.push(val);
+        } else if (op === "neq") {
+          sqlParts.push(`${quoteIdent(col)} IS DISTINCT FROM $P`);
+          params.push(val);
+        }
+      }
+    }
+    if (sqlParts.length > 0) {
+      this.filters.push({ sql: `(${sqlParts.join(" OR ")})`, params });
+    }
+    return this;
+  }
+
+  order(col: string, opts?: { ascending?: boolean }) {
+    this.orders.push({ col, asc: opts?.ascending !== false });
+    return this;
+  }
+
+  limit(n: number) {
+    this.limitVal = n;
+    return this;
+  }
+
+  range(from: number, to: number) {
+    this.offsetVal = Math.max(0, from);
+    this.limitVal = Math.max(1, to - from + 1);
+    return this;
+  }
+
+  single() {
+    this.singleMode = "single";
+    this.limitVal = 1;
+    return this;
+  }
+
+  maybeSingle() {
+    this.singleMode = "maybeSingle";
+    this.limitVal = 1;
+    return this;
+  }
+
+  private buildWhere(startIdx = 1): { sql: string; params: any[]; nextIdx: number } {
+    if (this.filters.length === 0) return { sql: "", params: [], nextIdx: startIdx };
+    let idx = startIdx;
+    const params: any[] = [];
+    const parts = this.filters.map((f) => {
+      let s = f.sql;
+      for (const p of f.params) {
+        s = s.replace("$P", `$${idx++}`);
+        params.push(p);
+      }
+      return s;
+    });
+    return { sql: ` WHERE ${parts.join(" AND ")}`, params, nextIdx: idx };
+  }
+
+  private async attachRelations(parentTable: string, rows: any[], relations: RelationSpec[]) {
+    if (!rows.length || !relations.length) return;
+    for (const rel of relations) {
+      const rule = FK_RULES.find((r) => r.fromTable === parentTable && r.toTable === rel.table);
+      if (!rule) continue;
+
+      const keys = Array.from(new Set(rows.map((r) => r[rule.fromCol]).filter((v) => v !== null && v !== undefined)));
+      if (keys.length === 0) {
+        for (const r of rows) r[rel.alias] = rule.isMany ? [] : null;
+        continue;
+      }
+
+      const childCols = formatSqlCols(splitTopLevel(rel.columns));
+      const { rows: childRows } = await this.pool.query(
+        `SELECT ${childCols} FROM ${quoteIdent(rel.table)} WHERE ${quoteIdent(rule.toCol)} = ANY($1)`,
+        [keys]
+      );
+
+      if (rel.nested.length > 0 && childRows.length > 0) {
+        await this.attachRelations(rel.table, childRows, rel.nested);
+      }
+
+      const byKey = new Map<any, any[]>();
+      for (const cr of childRows) {
+        const k = cr[rule.toCol];
+        if (!byKey.has(k)) byKey.set(k, []);
+        byKey.get(k)!.push(cr);
+      }
+
+      for (const r of rows) {
+        const matched = byKey.get(r[rule.fromCol]) || [];
+        r[rel.alias] = rule.isMany ? matched : matched[0] || null;
+      }
+    }
+  }
+
+  private finalizeResult(rows: any[], count: number | null) {
+    if (this.singleMode === "single") {
+      if (rows.length === 0) {
+        return { data: null, error: { message: "Row not found", code: "PGRST116" }, count };
+      }
+      return { data: rows[0], error: null, count };
+    }
+    if (this.singleMode === "maybeSingle") {
+      return { data: rows[0] ?? null, error: null, count };
+    }
+    return { data: rows, error: null, count };
+  }
+
+  async execute(): Promise<{ data: any; error: any; count?: number | null }> {
+    try {
+      if (this.op === "select") {
+        const { baseCols, relations } = parseSelectExpr(this.selectExpr);
+        const { sql: whereSql, params } = this.buildWhere(1);
+
+        let exactCount: number | null = null;
+        if (this.selectCountMode === "exact" || this.selectHeadOnly) {
+          const cRes = await this.pool.query(
+            `SELECT count(*)::int AS cnt FROM ${quoteIdent(this.table)}${whereSql}`,
+            params
+          );
+          exactCount = cRes.rows[0]?.cnt ?? 0;
+          if (this.selectHeadOnly) {
+            return { data: null, error: null, count: exactCount };
+          }
+        }
+
+        const orderSql =
+          this.orders.length > 0
+            ? ` ORDER BY ${this.orders.map((o) => `${quoteIdent(o.col)} ${o.asc ? "ASC" : "DESC"}`).join(", ")}`
+            : "";
+        const limitSql = this.limitVal !== null ? ` LIMIT ${Math.max(0, this.limitVal)}` : "";
+        const offsetSql = this.offsetVal !== null ? ` OFFSET ${Math.max(0, this.offsetVal)}` : "";
+
+        const sql = `SELECT ${formatSqlCols(baseCols)} FROM ${quoteIdent(this.table)}${whereSql}${orderSql}${limitSql}${offsetSql}`;
+        const res = await this.pool.query(sql, params);
+        const rows = res.rows;
+
+        if (relations.length > 0 && rows.length > 0) {
+          await this.attachRelations(this.table, rows, relations);
+        }
+
+        return this.finalizeResult(rows, exactCount);
+      }
+
+      if (this.op === "insert" || this.op === "upsert") {
+        const list = Array.isArray(this.payload) ? this.payload : [this.payload];
+        if (list.length === 0) return { data: [], error: null };
+
+        const cols = Array.from(new Set(list.flatMap((item) => Object.keys(item || {}))));
+        const params: any[] = [];
+        let idx = 1;
+        const tuples = list.map((item) => {
+          const ph = cols.map((c) => {
+            params.push(serializeValue(c, item[c]));
+            return `$${idx++}`;
+          });
+          return `(${ph.join(", ")})`;
+        });
+
+        const quotedCols = cols.map(quoteIdent).join(", ");
+        let conflictSql = "";
+        if (this.op === "upsert" && this.onConflictCol) {
+          const conflictCols = this.onConflictCol.split(",").map((c) => quoteIdent(c.trim())).join(", ");
+          const updateCols = cols
+            .filter((c) => c !== this.onConflictCol)
+            .map((c) => `${quoteIdent(c)} = EXCLUDED.${quoteIdent(c)}`)
+            .join(", ");
+          conflictSql = updateCols
+            ? ` ON CONFLICT (${conflictCols}) DO UPDATE SET ${updateCols}`
+            : ` ON CONFLICT (${conflictCols}) DO NOTHING`;
+        }
+
+        const sql = `INSERT INTO ${quoteIdent(this.table)} (${quotedCols}) VALUES ${tuples.join(", ")}${conflictSql} RETURNING *`;
+        const res = await this.pool.query(sql, params);
+        return this.finalizeResult(res.rows, null);
+      }
+
+      if (this.op === "update") {
+        const entries = Object.entries(this.payload || {}).filter(([, v]) => v !== undefined);
+        if (entries.length === 0) return { data: [], error: null };
+
+        const params: any[] = [];
+        let idx = 1;
+        const setSql = entries
+          .map(([k, v]) => {
+            params.push(serializeValue(k, v));
+            return `${quoteIdent(k)} = $${idx++}`;
+          })
+          .join(", ");
+
+        const { sql: whereSql, params: whereParams } = this.buildWhere(idx);
+        params.push(...whereParams);
+
+        const sql = `UPDATE ${quoteIdent(this.table)} SET ${setSql}${whereSql} RETURNING *`;
+        const res = await this.pool.query(sql, params);
+        return this.finalizeResult(res.rows, null);
+      }
+
+      if (this.op === "delete") {
+        const { sql: whereSql, params } = this.buildWhere(1);
+        const sql = `DELETE FROM ${quoteIdent(this.table)}${whereSql} RETURNING *`;
+        const res = await this.pool.query(sql, params);
+        return this.finalizeResult(res.rows, null);
+      }
+
+      return { data: null, error: null };
+    } catch (err: any) {
+      console.error(`[NeonDB:${this.table}:${this.op}]`, err?.message || err);
+      return { data: null, error: { message: err?.message || "Database error", code: err?.code } };
+    }
+  }
+
+  then<TResult1 = { data: any; error: any; count?: number | null }, TResult2 = never>(
+    onfulfilled?: ((value: { data: any; error: any; count?: number | null }) => TResult1 | PromiseLike<TResult1>) | null,
+    onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null
+  ): Promise<TResult1 | TResult2> {
+    return this.execute().then(onfulfilled, onrejected);
+  }
+}
+
+export function createNeonCompatClient() {
+  const pool = getNeonPool();
+  if (!pool) return null;
+
+  return {
+    from(table: string) {
+      return new NeonQueryBuilder(pool, table);
+    },
+    async rpc(fnName: string, params: Record<string, any> = {}) {
+      try {
+        const cleanFn = fnName.replace(/[^a-zA-Z0-9_]/g, "");
+        if (cleanFn === "admin_save_application") {
+          const res = await pool.query(`SELECT ${quoteIdent(cleanFn)}($1::jsonb) AS result`, [
+            JSON.stringify(params.p_app ?? params),
+          ]);
+          return { data: res.rows[0]?.result ?? null, error: null };
+        }
+        const vals = Object.values(params);
+        const placeholders = vals.map((_, i) => `$${i + 1}`).join(", ");
+        const res = await pool.query(`SELECT * FROM ${quoteIdent(cleanFn)}(${placeholders})`, vals);
+        const first = res.rows[0];
+        if (first && cleanFn in first) {
+          return { data: first[cleanFn], error: null };
+        }
+        return { data: res.rows.length === 1 ? first : res.rows, error: null };
+      } catch (err: any) {
+        console.error(`[NeonRPC:${fnName}]`, err?.message || err);
+        return { data: null, error: { message: err?.message || "RPC error", code: err?.code } };
+      }
+    },
+  };
+}

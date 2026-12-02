@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -19,11 +19,16 @@ import {
   Monitor,
   Gamepad2,
   ArrowRight,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Application, AppCategory } from "@/lib/types";
 import { getAppUrl, formatNumber } from "@/lib/utils";
 import { AppIcon } from "@/components/applications/app-icon";
+import {
+  SearchSuggestionsDropdown,
+  useSearchSuggestions,
+} from "@/components/search/search-suggestions";
 
 interface HeroSectionProps {
   totalApps?: number;
@@ -94,7 +99,26 @@ export function HeroSection({
   categories = [],
 }: HeroSectionProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const [isSuggestOpen, setIsSuggestOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const searchBoxRef = useRef<HTMLFormElement>(null);
   const router = useRouter();
+
+  const { suggestions, isLoading: isSuggestLoading } = useSearchSuggestions(searchQuery);
+
+  useEffect(() => {
+    setActiveIndex(-1);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setIsSuggestOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, []);
 
   const latestScrollRef = useRef<HTMLDivElement>(null);
   const trendingScrollRef = useRef<HTMLDivElement>(null);
@@ -103,8 +127,30 @@ export function HeroSection({
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    if (activeIndex >= 0 && activeIndex < suggestions.length) {
+      setIsSuggestOpen(false);
+      router.push(getAppUrl(suggestions[activeIndex].slug));
+      return;
+    }
     if (searchQuery.trim()) {
+      setIsSuggestOpen(false);
       router.push(`/search?q=${encodeURIComponent(searchQuery.trim())}`);
+    }
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!isSuggestOpen || suggestions.length === 0) {
+      if (e.key === "Escape") setIsSuggestOpen(false);
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % suggestions.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+    } else if (e.key === "Escape") {
+      setIsSuggestOpen(false);
     }
   };
 
@@ -151,7 +197,7 @@ export function HeroSection({
   const carouselApps = (trendingApps.length > 0 ? trendingApps : featuredApps).slice(0, 10);
 
   return (
-    <section className="relative overflow-hidden pt-6 pb-12 md:pt-10 md:pb-16 border-b border-border/60 bg-gradient-to-b from-background via-background to-secondary/15">
+    <section className="relative overflow-x-clip pt-6 pb-12 md:pt-10 md:pb-16 border-b border-border/60 bg-gradient-to-b from-background via-background to-secondary/15">
       {/* Background ambient lighting */}
       <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-7xl h-[420px] bg-neutral-200/20 dark:bg-neutral-800/15 blur-3xl rounded-full pointer-events-none -z-10" />
 
@@ -177,21 +223,57 @@ export function HeroSection({
               Direct high-speed APK downloads for your Android phone, tablet or PC. All mods are tested for safety, 100% ad-free, and require no root access.
             </p>
 
-            {/* Android Search Form */}
-            <form onSubmit={handleSearch} className="max-w-xl relative">
+            {/* Android Search Form with Live Suggestions */}
+            <form ref={searchBoxRef} onSubmit={handleSearch} className="max-w-xl relative z-30">
               <div className="flex items-center rounded-2xl border border-border bg-card p-1.5 shadow-sm focus-within:ring-2 focus-within:ring-foreground focus-within:border-transparent transition-all">
                 <Search className="h-5 w-5 text-muted-foreground ml-3 shrink-0" />
                 <input
                   type="text"
                   placeholder="Search Android apps, games, mods..."
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onFocus={() => setIsSuggestOpen(true)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setIsSuggestOpen(true);
+                  }}
+                  onKeyDown={handleInputKeyDown}
+                  autoComplete="off"
                   className="w-full bg-transparent px-3 py-2.5 text-sm sm:text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setIsSuggestOpen(false);
+                    }}
+                    className="p-1.5 rounded-full text-muted-foreground hover:text-foreground mr-1"
+                    aria-label="Clear search"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
                 <Button type="submit" size="default" className="rounded-xl px-5 h-11 shrink-0 font-semibold">
                   Search
                 </Button>
               </div>
+              <SearchSuggestionsDropdown
+                query={searchQuery}
+                suggestions={suggestions}
+                isLoading={isSuggestLoading}
+                isOpen={isSuggestOpen}
+                activeIndex={activeIndex}
+                onSelectApp={(item) => {
+                  setIsSuggestOpen(false);
+                  router.push(getAppUrl(item.slug));
+                }}
+                onSearchAll={() => {
+                  if (searchQuery.trim()) {
+                    setIsSuggestOpen(false);
+                    router.push(`/search?q=${encodeURIComponent(searchQuery.trim())}`);
+                  }
+                }}
+              />
             </form>
 
             {/* Quick Trending Android Search Tags */}

@@ -56,7 +56,8 @@ export async function GET(req: Request) {
         matchedRadarApp.current_play_store_version ||
         "";
       if (rawTarget) {
-        targetVersionName = String(rawTarget).replace(/^v+/i, "").trim();
+        const cleaned = String(rawTarget).replace(/^v+(?=\d)/i, "").trim();
+        targetVersionName = isPlaceholderVersion(cleaned) ? null : cleaned;
       }
       workflowStatus = matchedRadarApp.workflow_status || null;
     }

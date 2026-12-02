@@ -13,19 +13,25 @@ export function cleanVersionString(v: string | null | undefined): string {
 }
 
 export function isPlaceholderVersion(v: string | null | undefined): boolean {
-  const clean = String(v || "")
-    .trim()
-    .replace(/^v+/i, "")
-    .trim();
-  if (!clean) return true;
-  const upper = clean.toUpperCase();
-  return (
-    upper === "1.0.0" ||
-    upper === "1.0" ||
-    upper.includes("LATEST") ||
-    upper.includes("VARY") ||
-    upper.includes("VARIES WITH DEVICE")
-  );
+  const raw = String(v || "").trim();
+  if (!raw) return true;
+  const rawUpper = raw.toUpperCase();
+  if (
+    rawUpper === "ARY" ||
+    rawUpper.includes("LATEST") ||
+    rawUpper.includes("VARY") ||
+    rawUpper.includes("VARIES")
+  ) {
+    return true;
+  }
+  const clean = raw.replace(/^v+(?=\d)/i, "").trim();
+  return !clean || clean === "1.0.0" || clean === "1.0";
+}
+
+export function normalizeVersionNumber(v: string | null | undefined): string {
+  const raw = String(v || "").trim();
+  if (!raw || isPlaceholderVersion(raw)) return "";
+  return raw.replace(/^v+/i, "").trim();
 }
 
 /**

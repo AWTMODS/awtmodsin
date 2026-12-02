@@ -251,8 +251,14 @@ async function loadState(): Promise<RadarInMemoryState> {
       for (const [appId, update] of Object.entries(updatesMap)) {
         if (!update || !update.packageName) continue;
         const rawId = appId.replace(/^radar-/, "");
-        const playVer = (update.playStoreVersion || "1.0.0").replace(/^v+/i, "");
-        const siteVer = (update.currentModVersion || "").replace(/^v+/i, "");
+        const rawPlay = String(update.playStoreVersion || "").trim();
+        const playVer = isPlaceholderVersion(rawPlay)
+          ? "1.0.0"
+          : rawPlay.replace(/^v+(?=\d)/i, "");
+        const rawSite = String(update.currentModVersion || "").trim();
+        const siteVer = isPlaceholderVersion(rawSite)
+          ? ""
+          : rawSite.replace(/^v+(?=\d)/i, "");
 
         // Find existing app in inMemoryState
         let existingApp = inMemoryState.apps.find((a) => {
@@ -275,8 +281,9 @@ async function loadState(): Promise<RadarInMemoryState> {
             didChange = true;
           }
           if (
-            existingApp.current_play_store_version !== playVer ||
-            (siteVer && existingApp.last_detected_version !== siteVer)
+            !isPlaceholderVersion(playVer) &&
+            (existingApp.current_play_store_version !== playVer ||
+              (siteVer && existingApp.last_detected_version !== siteVer))
           ) {
             existingApp.current_play_store_version = playVer;
             if (siteVer) existingApp.last_detected_version = siteVer;
@@ -308,7 +315,7 @@ async function loadState(): Promise<RadarInMemoryState> {
               matchingCycle.workflow_status = update.workflowStatus;
               didChange = true;
             }
-            if (matchingCycle.target_play_store_version !== playVer) {
+            if (!isPlaceholderVersion(playVer) && matchingCycle.target_play_store_version !== playVer) {
               matchingCycle.target_play_store_version = playVer;
               matchingCycle.mod_version = `${playVer} VIP Mod`;
               didChange = true;
@@ -993,9 +1000,9 @@ export async function findRadarApp(
               (u: any) => u.packageName === app?.package_name
             );
 
-          if (update && update.playStoreVersion) {
-            const detectedPlayVer = update.playStoreVersion.replace(/^v+/i, "");
-            const detectedSiteVer = (update.currentModVersion || "").replace(/^v+/i, "");
+          if (update && update.playStoreVersion && !isPlaceholderVersion(update.playStoreVersion)) {
+            const detectedPlayVer = update.playStoreVersion.replace(/^v+(?=\d)/i, "");
+            const detectedSiteVer = (update.currentModVersion || "").replace(/^v+(?=\d)/i, "");
 
             if (app.current_play_store_version !== detectedPlayVer) {
               app.current_play_store_version = detectedPlayVer;

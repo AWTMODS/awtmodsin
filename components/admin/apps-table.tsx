@@ -306,6 +306,7 @@ export function AppsTable({
           action: "start_modding",
           appId: `radar-${app.id}`,
           priority: "High",
+          targetVersion: app.latest_version?.version_name?.replace(/^v+/i, "") || undefined,
           remarks: `Release update initiated from Apps Table (version: ${app.latest_version?.version_name || "v1.0"}, code: ${app.latest_version?.version_code ?? 1})`,
           adminName: "Aadith C V",
         }),

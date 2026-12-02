@@ -443,11 +443,89 @@ async function loadState(): Promise<RadarInMemoryState> {
         await persistState(inMemoryState);
       }
     }
+
+    // 4. Auto-repair any apps stuck with placeholder version ("1.0.0" / "1.0" / empty)
+    // using real latest version from application_versions or remarks
+    const placeholderApps = inMemoryState.apps.filter((a) =>
+      isPlaceholderVersion(a.current_play_store_version)
+    );
+    if (placeholderApps.length > 0 && supabase) {
+      let repaired = false;
+      const { data: catalogRows } = await supabase
+        .from("applications")
+        .select(
+          "id, package_name, slug, versions:application_versions(version_name, version_code, is_latest, created_at)"
+        );
+
+      const byId = new Map<string, any>();
+      const byPkg = new Map<string, any>();
+      for (const row of catalogRows || []) {
+        if (row?.id) byId.set(String(row.id).toLowerCase(), row);
+        if (row?.package_name) byPkg.set(String(row.package_name).trim().toLowerCase(), row);
+      }
+
+      for (const app of placeholderApps) {
+        const rawId = (app.id || "").replace(/^radar-/i, "").toLowerCase();
+        const pkgKey = (app.package_name || "").trim().toLowerCase();
+        const matchedRow = byId.get(rawId) || (pkgKey ? byPkg.get(pkgKey) : undefined);
+        let resolvedVer = pickLatestVersionName(matchedRow?.versions);
+
+        if (!resolvedVer) {
+          const latestRem = (inMemoryState.remarks || []).find(
+            (r) => r.radar_app_id === app.id && r.remarks
+          );
+          const m = latestRem?.remarks?.match(/version:\s*v?([0-9][^\s,)]*)/i);
+          if (m?.[1] && !isPlaceholderVersion(m[1])) {
+            resolvedVer = m[1].replace(/^v+/i, "").trim();
+          }
+        }
+
+        if (resolvedVer && !isPlaceholderVersion(resolvedVer)) {
+          app.current_play_store_version = resolvedVer;
+          if (isPlaceholderVersion(app.last_detected_version)) {
+            app.last_detected_version = resolvedVer;
+          }
+          for (const c of inMemoryState.cycles || []) {
+            if (c.radar_app_id === app.id && isPlaceholderVersion(c.target_play_store_version)) {
+              c.target_play_store_version = resolvedVer;
+              c.mod_version = `${resolvedVer} VIP Mod`;
+            }
+          }
+          repaired = true;
+        }
+      }
+
+      if (repaired) {
+        await persistState(inMemoryState);
+      }
+    }
   } catch (err) {
     console.warn("playstore_radar_state sync error:", err);
   }
 
   return inMemoryState;
+}
+
+function isPlaceholderVersion(v?: string | null): boolean {
+  const clean = String(v || "").replace(/^v+/i, "").trim();
+  return !clean || clean === "1.0.0" || clean === "1.0";
+}
+
+function pickLatestVersionName(versions?: any[] | null): string | null {
+  if (!Array.isArray(versions) || versions.length === 0) return null;
+  const sorted = [...versions].sort((a, b) => {
+    const aLatest = a?.is_latest ? 1 : 0;
+    const bLatest = b?.is_latest ? 1 : 0;
+    if (bLatest !== aLatest) return bLatest - aLatest;
+    const aCode = Number(a?.version_code || 0);
+    const bCode = Number(b?.version_code || 0);
+    if (bCode !== aCode) return bCode - aCode;
+    return new Date(b?.created_at || 0).getTime() - new Date(a?.created_at || 0).getTime();
+  });
+  const nonPlaceholder = sorted.find((v) => !isPlaceholderVersion(v?.version_name));
+  const picked = nonPlaceholder || sorted[0];
+  const raw = String(picked?.version_name || "").replace(/^v+/i, "").trim();
+  return raw || null;
 }
 
 /**
@@ -492,7 +570,7 @@ async function autoSeedFromCatalog() {
       .select(`
         id, name, package_name, slug, icon_url, developer,
         category:categories(name),
-        versions:application_versions(version_name)
+        versions:application_versions(version_name, version_code, is_latest, created_at)
       `)
       .not("package_name", "is", null)
       .limit(30);
@@ -518,7 +596,7 @@ async function autoSeedFromCatalog() {
         if (!c.package_name || c.package_name.trim().length === 0) return;
         const appId = `radar-${c.id || index + 1}`;
         const cycleId = `cycle-${Date.now()}-${index}`;
-        const ver = c.versions?.[0]?.version_name || "v1.0.0";
+        const ver = pickLatestVersionName(c.versions) || "1.0.0";
 
         // Match real Play Store updates if already detected by the background radar
         const realUpdate =
@@ -753,7 +831,7 @@ export async function findRadarApp(
           .select(`
             id, name, package_name, slug, icon_url, developer,
             category:categories(name),
-            versions:application_versions(version_name)
+            versions:application_versions(version_name, version_code, is_latest, created_at)
           `);
 
         if (isUuid) {
@@ -766,7 +844,7 @@ export async function findRadarApp(
 
         if (dbApp && dbApp.package_name) {
           const now = new Date().toISOString();
-          const ver = (dbApp.versions?.[0]?.version_name || "1.0.0").replace(/^v+/i, "");
+          const ver = pickLatestVersionName(dbApp.versions) || "1.0.0";
           const newAppId = `radar-${dbApp.id}`;
           const newCycleId = `cycle-${Date.now()}`;
 
@@ -1177,6 +1255,7 @@ export async function transitionToModdingStarted(params: {
   appId: string;
   adminName: string;
   remarks: string;
+  targetVersion?: string;
   internalInstructions?: string;
   requiredModifications?: string;
   knownIssues?: string;
@@ -1191,6 +1270,18 @@ export async function transitionToModdingStarted(params: {
 
     const prevStatus = app.workflow_status;
     const now = new Date().toISOString();
+
+    const cleanPassedVer = params.targetVersion
+      ? String(params.targetVersion).replace(/^v+/i, "").trim()
+      : "";
+    if (cleanPassedVer && !isPlaceholderVersion(cleanPassedVer)) {
+      if (isPlaceholderVersion(app.current_play_store_version) || isNewerVersion(cleanPassedVer, app.current_play_store_version)) {
+        app.current_play_store_version = cleanPassedVer;
+      }
+      if (isPlaceholderVersion(app.last_detected_version)) {
+        app.last_detected_version = cleanPassedVer;
+      }
+    }
 
     // 1. Update Application status
     app.workflow_status = "MODDING_STARTED";
@@ -1214,6 +1305,10 @@ export async function transitionToModdingStarted(params: {
       state.cycles.unshift(cycle);
     } else {
       cycle.workflow_status = "MODDING_STARTED";
+      if (!isPlaceholderVersion(app.current_play_store_version)) {
+        cycle.target_play_store_version = app.current_play_store_version;
+        cycle.mod_version = `${app.current_play_store_version} VIP Mod`;
+      }
       cycle.priority = params.priority || cycle.priority;
       cycle.assigned_modder = params.assignedModder || cycle.assigned_modder;
       cycle.modding_started_at = now;

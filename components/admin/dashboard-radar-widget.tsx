@@ -154,6 +154,7 @@ export function DashboardRadarWidget({
           action: "start_modding",
           appId: targetId,
           priority: "High",
+          targetVersion: app.playStoreVersion?.replace(/^v+/i, "") || undefined,
           remarks: `Modding initiated from Dashboard for ${app.appName} (${app.playStoreVersion})`,
           adminName: "Aadith C V",
         }),

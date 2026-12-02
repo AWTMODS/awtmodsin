@@ -54,6 +54,7 @@ export function StartModdingModal({ app, isOpen, onClose, onSuccess }: ModalProp
           action: "start_modding",
           appId: app.id,
           priority,
+          targetVersion: app.current_play_store_version?.replace(/^v+/i, "") || undefined,
           assignedModder: assignedModder.trim() || "Aadith C V",
           remarks: finalRemarks,
           internalInstructions: internalInstructions.trim() || undefined,

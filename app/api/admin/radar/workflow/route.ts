@@ -23,6 +23,7 @@ export async function POST(req: Request) {
           appId,
           adminName,
           remarks: body.remarks || "",
+          targetVersion: body.targetVersion,
           internalInstructions: body.internalInstructions,
           requiredModifications: body.requiredModifications,
           knownIssues: body.knownIssues,

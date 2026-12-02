@@ -363,7 +363,17 @@ class NeonQueryBuilder {
         continue;
       }
 
-      const childCols = formatSqlCols(splitTopLevel(rel.columns));
+      const requestedCols = splitTopLevel(rel.columns);
+      let effectiveCols = requestedCols;
+      if (!requestedCols.includes("*")) {
+        const extra = new Set<string>([rule.toCol]);
+        for (const nr of rel.nested) {
+          const nRule = FK_RULES.find((x) => x.fromTable === rel.table && x.toTable === nr.table);
+          if (nRule) extra.add(nRule.fromCol);
+        }
+        effectiveCols = Array.from(new Set([...requestedCols, ...Array.from(extra)]));
+      }
+      const childCols = formatSqlCols(effectiveCols);
       const { rows: childRows } = await this.pool.query(
         `SELECT ${childCols} FROM ${quoteIdent(rel.table)} WHERE ${quoteIdent(rule.toCol)} = ANY($1)`,
         [keys]

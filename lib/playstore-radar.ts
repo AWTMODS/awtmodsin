@@ -8,13 +8,53 @@ async function getGPlay() {
   return (mod as any).default || mod;
 }
 
+export function decodeHtmlEntities(text: string | null | undefined): string {
+  if (!text) return "";
+  return String(text)
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&nbsp;/gi, " ")
+    .trim();
+}
+
+/**
+ * Fetches Google Play app details with automatic country fallback (e.g. "us" <-> "in")
+ * so apps banned in one region (like CapCut in India) still resolve cleanly.
+ */
+export async function fetchPlayStoreDetail(
+  gplay: any,
+  appId: string,
+  preferredCountry: "us" | "in" = "us"
+): Promise<{ detail: any; country: string } | null> {
+  const countries = preferredCountry === "in" ? ["in", "us"] : ["us", "in"];
+  for (const country of countries) {
+    try {
+      const detail = await Promise.race([
+        gplay.app({ appId, lang: "en", country }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
+      ]);
+      if (detail) {
+        return { detail, country };
+      }
+    } catch {
+      // Try next region fallback
+    }
+  }
+  return null;
+}
+
 /**
  * Resolves the real version string when Google Play returns 'VARY' (Varies with device)
  */
 export async function resolvePlayStoreVersion(
   gplay: any,
   appId: string,
-  detail: any
+  detail: any,
+  country = "us"
 ): Promise<string | null> {
   const rawVer = detail?.version ? String(detail.version).trim() : "";
   if (rawVer && !isPlaceholderVersion(rawVer) && rawVer !== "1.0.0" && rawVer !== "1.0") {
@@ -33,10 +73,15 @@ export async function resolvePlayStoreVersion(
     }
   }
 
-  // 2. Fetch latest user reviews from Play Store where actual installed versions are recorded
+  // 2. Fetch newest user reviews from Play Store where actual installed versions are recorded
   try {
     const revs = await Promise.race([
-      gplay.reviews({ appId, num: 15 }),
+      gplay.reviews({
+        appId,
+        sort: gplay.sort?.NEWEST,
+        num: 25,
+        country,
+      }),
       new Promise<any>((resolve) => setTimeout(() => resolve({ data: [] }), 2500)),
     ]);
     if (revs?.data && Array.isArray(revs.data)) {
@@ -411,14 +456,11 @@ export async function checkPlayStoreUpdates(options?: {
     await Promise.all(
       batch.map(async (app: any) => {
         try {
-          // Fetch details with 3.5s timeout per app to prevent serverless stalls
-          const detail = await Promise.race([
-            gplay.app({ appId: app.package_name }),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
-          ]).catch(() => null);
-          if (!detail) return;
+          const fetched = await fetchPlayStoreDetail(gplay, app.package_name, "us");
+          if (!fetched?.detail) return;
+          const { detail, country } = fetched;
 
-          const playStoreVer = await resolvePlayStoreVersion(gplay, app.package_name, detail);
+          const playStoreVer = await resolvePlayStoreVersion(gplay, app.package_name, detail, country);
           if (!playStoreVer) return;
           const verList = Array.isArray(app.versions)
             ? app.versions
@@ -460,7 +502,7 @@ export async function checkPlayStoreUpdates(options?: {
               iconUrl: app.icon_url || detail.icon || existingUpdate?.iconUrl || "",
               currentModVersion: currentModVer,
               playStoreVersion: playStoreVer,
-              changelog: detail.recentChanges || "",
+              changelog: decodeHtmlEntities(detail.recentChanges || ""),
               detectedAt: new Date().toISOString(),
               lastNotifiedAt: existingUpdate?.lastNotifiedAt,
               lastNotifiedVersion: existingUpdate?.lastNotifiedVersion,

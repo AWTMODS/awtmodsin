@@ -1,7 +1,12 @@
 import { getDbClient, getSiteSettings } from "./db";
 import { isNewerVersion, compareVersions, isPlaceholderVersion } from "./version-comparator";
 import { revalidatePath } from "next/cache";
-import { getRadarState, saveRadarState, resolvePlayStoreVersion } from "./playstore-radar";
+import {
+  getRadarState,
+  saveRadarState,
+  resolvePlayStoreVersion,
+  fetchPlayStoreDetail,
+} from "./playstore-radar";
 
 export type RadarWorkflowStatus =
   | "UPDATE_DETECTED"
@@ -459,12 +464,9 @@ async function loadState(): Promise<RadarInMemoryState> {
           await Promise.all(
             batch.map(async ({ app, matchedRow }) => {
               try {
-                const detail = await Promise.race([
-                  gplay.app({ appId: app.package_name, lang: "en", country: "in" }),
-                  new Promise<any>((resolve) => setTimeout(() => resolve(null), 3500)),
-                ]);
-                if (!detail) return;
-                const resolved = await resolvePlayStoreVersion(gplay, app.package_name, detail);
+                const fetched = await fetchPlayStoreDetail(gplay, app.package_name, "us");
+                if (!fetched?.detail) return;
+                const resolved = await resolvePlayStoreVersion(gplay, app.package_name, fetched.detail, fetched.country);
                 const cleanVer = resolved ? resolved.replace(/^v+/i, "").trim() : "";
                 if (!cleanVer || isPlaceholderVersion(cleanVer)) return;
 
@@ -1105,12 +1107,13 @@ export async function addRadarApp(data: {
 
   try {
     const gplay = await getGPlay();
-    const info = await gplay.app({ appId: pkg, lang: "en", country: "in" });
-    if (info) {
+    const fetched = await fetchPlayStoreDetail(gplay, pkg, "us");
+    if (fetched?.detail) {
+      const info = fetched.detail;
       name = info.title || name;
       iconUrl = info.icon || iconUrl;
-      const resolved = await resolvePlayStoreVersion(gplay, pkg, info);
-      version = resolved ? resolved.replace(/^v+/i, "") : "1.0.0";
+      const resolved = await resolvePlayStoreVersion(gplay, pkg, info, fetched.country);
+      version = resolved ? resolved.replace(/^v+(?=\d)/i, "") : "1.0.0";
       dev = info.developer || dev;
       cat = info.genre || cat;
     }
@@ -1689,10 +1692,11 @@ export async function runPlayStoreRadarScan(options?: {
 
   for (const app of activeApps) {
     try {
-      const info = await gplay.app({ appId: app.package_name, lang: "en", country: "in" });
+      const fetched = await fetchPlayStoreDetail(gplay, app.package_name, "us");
+      if (!fetched?.detail) continue;
       app.last_scanned_at = now;
 
-      const storeVersion = await resolvePlayStoreVersion(gplay, app.package_name, info);
+      const storeVersion = await resolvePlayStoreVersion(gplay, app.package_name, fetched.detail, fetched.country);
       if (!storeVersion) {
         continue;
       }

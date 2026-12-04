@@ -1476,8 +1476,11 @@ export async function POST(req: Request) {
                   : playData?.version
                   ? `v${String(playData.version).replace(/^v/i, "")}`
                   : "Latest";
+              const braceCodeMatch = String(pickPayload.extractedFileName || "").match(/\{(\d+)\}/);
               const filenameCodeMatch = String(pickPayload.extractedFileName || "").match(/(?:^|[\s._-])(\d{4,10})(?=[\s._-]|$)/g);
-              const extractedNumericCode = filenameCodeMatch
+              const extractedNumericCode = braceCodeMatch
+                ? parseInt(braceCodeMatch[1], 10)
+                : filenameCodeMatch
                 ? parseInt(filenameCodeMatch[filenameCodeMatch.length - 1].replace(/[^0-9]/g, ""), 10)
                 : 0;
               const resolvedVersionCode =

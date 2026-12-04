@@ -4,7 +4,7 @@ import {
   saveScheduledPosts,
   cancelScheduledPost,
 } from "@/lib/telegram-scheduler";
-import { getApplicationById, getSiteSettings } from "@/lib/db";
+import { getApplicationById, getSiteSettings, updateSiteSettings } from "@/lib/db";
 import { broadcastToTelegram } from "@/lib/telegram-broadcast";
 import { getSubscribersForApp } from "@/lib/telegram-vip";
 
@@ -13,8 +13,15 @@ export const revalidate = 0;
 
 export async function GET() {
   try {
-    const posts = await getScheduledPosts();
-    return NextResponse.json({ success: true, posts });
+    const [posts, settings] = await Promise.all([
+      getScheduledPosts(),
+      getSiteSettings().catch(() => null),
+    ]);
+    return NextResponse.json({
+      success: true,
+      posts,
+      gapMinutes: settings?.telegramScheduleGapMinutes ?? 60,
+    });
   } catch (err: any) {
     return NextResponse.json(
       { error: err.message || "Failed to load scheduled posts" },
@@ -26,14 +33,55 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { action, postId, appId, scheduledFor } = body as {
-      action: "publish_now" | "cancel" | "reschedule";
+    const { action, postId, appId, scheduledFor, gapMinutes } = body as {
+      action: "publish_now" | "cancel" | "reschedule" | "reschedule_all";
       postId?: string;
       appId?: string;
       scheduledFor?: string;
+      gapMinutes?: number;
     };
 
-    if (!action || (!postId && !appId)) {
+    if (!action) {
+      return NextResponse.json({ error: "Missing action" }, { status: 400 });
+    }
+
+    if (action === "reschedule_all") {
+      const gap = Math.max(1, Math.min(1440, Math.round(Number(gapMinutes) || 60)));
+      await updateSiteSettings({ telegramScheduleGapMinutes: gap });
+
+      const allPosts = await getScheduledPosts();
+      const pending = allPosts
+        .filter((p) => p.status === "pending")
+        .sort((a, b) => new Date(a.scheduledFor).getTime() - new Date(b.scheduledFor).getTime());
+
+      if (pending.length === 0) {
+        return NextResponse.json({ success: true, posts: allPosts, gapMinutes: gap, rescheduledCount: 0 });
+      }
+
+      const firstMs = new Date(pending[0].scheduledFor).getTime();
+      const startMs = Number.isFinite(firstMs) && firstMs > Date.now() + 60_000
+        ? firstMs
+        : Date.now() + gap * 60_000;
+
+      const newTimeById = new Map<string, string>();
+      pending.forEach((p, idx) => {
+        newTimeById.set(p.id, new Date(startMs + idx * gap * 60_000).toISOString());
+      });
+
+      const updated = allPosts.map((p) =>
+        newTimeById.has(p.id) ? { ...p, scheduledFor: newTimeById.get(p.id)! } : p
+      );
+      await saveScheduledPosts(updated);
+
+      return NextResponse.json({
+        success: true,
+        posts: updated,
+        gapMinutes: gap,
+        rescheduledCount: pending.length,
+      });
+    }
+
+    if (!postId && !appId) {
       return NextResponse.json({ error: "Missing action or target id" }, { status: 400 });
     }
 

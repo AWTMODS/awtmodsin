@@ -20,10 +20,23 @@ export function DashboardScheduledPostsWidget({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDateTime, setEditDateTime] = useState("");
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const [gapMinutes, setGapMinutes] = useState<number>(60);
+  const [reschedulingAll, setReschedulingAll] = useState(false);
 
   useEffect(() => {
     setPosts(initialPosts);
   }, [initialPosts]);
+
+  useEffect(() => {
+    fetch("/api/admin/telegram/scheduled", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (typeof d?.gapMinutes === "number" && d.gapMinutes > 0) {
+          setGapMinutes(d.gapMinutes);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Convert ISO UTC string to "YYYY-MM-DDTHH:mm" in Asia/Kolkata (IST) for datetime-local input
   const toIstInputValue = (iso: string) => {
@@ -128,10 +141,38 @@ export function DashboardScheduledPostsWidget({
       if (data.success && Array.isArray(data.posts)) {
         setPosts(data.posts);
       }
+      if (typeof data.gapMinutes === "number" && data.gapMinutes > 0) {
+        setGapMinutes(data.gapMinutes);
+      }
     } catch {
       toast.error("Failed to refresh scheduled posts");
     } finally {
       setIsRefreshing(false);
+    }
+  };
+
+  const handleRescheduleAll = async () => {
+    const safeGap = Math.max(1, Math.min(1440, Math.round(Number(gapMinutes) || 60)));
+    setReschedulingAll(true);
+    try {
+      const res = await fetch("/api/admin/telegram/scheduled", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reschedule_all", gapMinutes: safeGap }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to reschedule queue");
+      if (Array.isArray(data.posts)) {
+        setPosts(data.posts);
+      }
+      setGapMinutes(safeGap);
+      toast.success(
+        `⏱️ Rescheduled ${data.rescheduledCount ?? 0} pending post(s) with a ${safeGap}-minute gap!`
+      );
+    } catch (err: any) {
+      toast.error(err.message || "Failed to reschedule posts");
+    } finally {
+      setReschedulingAll(false);
     }
   };
 
@@ -190,16 +231,42 @@ export function DashboardScheduledPostsWidget({
           </div>
         </div>
 
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={isRefreshing}
-          onClick={handleRefresh}
-          className="rounded-xl px-3.5 gap-1.5 font-semibold self-start sm:self-auto"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
-          <span>Refresh</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div className="flex items-center gap-1.5 rounded-xl border border-border bg-background/70 px-2.5 py-1">
+            <span className="text-[11px] font-semibold text-muted-foreground whitespace-nowrap">
+              Gap (min):
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={1440}
+              value={gapMinutes}
+              onChange={(e) => setGapMinutes(Math.max(1, parseInt(e.target.value, 10) || 60))}
+              className="w-14 bg-transparent text-xs font-mono font-bold text-foreground focus:outline-none text-center"
+              title="Minutes between each scheduled post"
+            />
+            <Button
+              size="sm"
+              type="button"
+              disabled={reschedulingAll}
+              onClick={handleRescheduleAll}
+              className="h-7 rounded-lg px-2.5 text-[11px] font-bold bg-emerald-500 hover:bg-emerald-400 text-black"
+            >
+              {reschedulingAll ? "Applying..." : "Reschedule All"}
+            </Button>
+          </div>
+
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={isRefreshing}
+            onClick={handleRefresh}
+            className="rounded-xl px-3.5 gap-1.5 font-semibold"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </Button>
+        </div>
       </div>
 
       {/* Pending Queue */}

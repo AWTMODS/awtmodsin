@@ -159,6 +159,7 @@ export type SiteSettings = {
   telegramBotUsername?: string;
   telegramVipPrice?: number;
   telegramVipAutoDeleteMinutes?: number;
+  telegramScheduleGapMinutes?: number;
   telegramUpiId?: string;
   telegramUpiName?: string;
   telegramPostTemplate?: string;

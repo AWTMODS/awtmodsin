@@ -1318,11 +1318,12 @@ export async function POST(req: Request) {
               return Number.isFinite(ms) && ms > max ? ms : max;
             }, Date.now());
 
+            const gapMs = (settings.telegramScheduleGapMinutes ?? 60) * 60 * 1000;
             const lines: string[] = [];
             const toSchedule: Array<{ appId: string; appName: string; appSlug: string; scheduledFor: string }> = [];
             for (let i = 0; i < batchItems.length; i++) {
               const item = batchItems[i];
-              cursorMs += 60 * 60 * 1000;
+              cursorMs += gapMs;
               const targetDate = new Date(cursorMs);
               toSchedule.push({
                 appId: item.appId,
@@ -2703,7 +2704,8 @@ export async function POST(req: Request) {
                 const ms = new Date(p.scheduledFor).getTime();
                 return Number.isFinite(ms) && ms > max ? ms : max;
               }, Date.now());
-              targetDate = new Date(latestMs + 60 * 60 * 1000);
+              const gapMs = (settings.telegramScheduleGapMinutes ?? 60) * 60 * 1000;
+              targetDate = new Date(latestMs + gapMs);
             } else if (timing === "15") {
               targetDate = new Date(Date.now() + 15 * 60 * 1000);
             } else if (timing === "30") {

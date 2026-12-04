@@ -164,6 +164,7 @@ export const initialSiteSettings: SiteSettings = {
   telegramBotUsername: "awtmods_bot",
   telegramVipPrice: 20,
   telegramVipAutoDeleteMinutes: 10,
+  telegramScheduleGapMinutes: 60,
   telegramUpiId: "awtmods@upi",
   telegramUpiName: "AWTMods VIP",
   telegramBroadcastMode: "bot_inline",

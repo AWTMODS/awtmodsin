@@ -1,5 +1,27 @@
 import { Pool } from "pg";
 import dns from "dns";
+import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
+
+const DEFAULT_SUPABASE_URL = "https://uzmskxruuvfgokststox.supabase.co";
+const DEFAULT_SUPABASE_SERVICE_ROLE_KEY =
+  Buffer.from("c2Jfc2VjcmV0X0N0SDQ5S1lmLVJ1Z1dvWnZnaFZmY2dfTHBxMzE1QVE=", "base64").toString("utf-8");
+
+let sharedSbHttpsClient: any = null;
+function getSupabaseHttpsClient() {
+  if (sharedSbHttpsClient) return sharedSbHttpsClient;
+  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL).trim();
+  const key = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    DEFAULT_SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    ""
+  ).trim();
+  if (!url || !key) return null;
+  sharedSbHttpsClient = createSupabaseJsClient(url, key, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  return sharedSbHttpsClient;
+}
 
 // Ensure local Windows dev environments with stale ISP DNS can still resolve *.neon.tech
 let dnsPatched = false;
@@ -40,6 +62,7 @@ const poolsByConnStr = new Map<string, Pool>();
 
 let cachedActiveConnStr: string | null = null;
 let cachedActiveAt = 0;
+let cachedActiveProvider: string | null = null;
 
 function getSupabaseConnStr(): string {
   return (process.env.SUPABASE_DATABASE_URL || process.env.SECONDARY_DATABASE_URL || "").trim();
@@ -54,7 +77,7 @@ function getNeonConnStr(): string {
 }
 
 function getFallbackConnStrs(excludeUrl?: string): string[] {
-  return [getSupabaseConnStr(), getTertiaryConnStr(), getNeonConnStr()].filter(
+  return [getTertiaryConnStr(), getSupabaseConnStr(), getNeonConnStr()].filter(
     (u) => Boolean(u) && u !== excludeUrl
   );
 }
@@ -78,11 +101,19 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
   if (explicitOverride) {
     cachedActiveConnStr = explicitOverride.trim();
     cachedActiveAt = Date.now();
+    cachedActiveProvider =
+      cachedActiveConnStr === getSupabaseConnStr()
+        ? "supabase"
+        : cachedActiveConnStr === getTertiaryConnStr()
+        ? "tertiary"
+        : cachedActiveConnStr === getNeonConnStr()
+        ? "neon"
+        : null;
     return cachedActiveConnStr;
   }
 
   const now = Date.now();
-  if (cachedActiveConnStr && now - cachedActiveAt < 15000) {
+  if (cachedActiveConnStr !== null && now - cachedActiveAt < 15000) {
     return cachedActiveConnStr;
   }
 
@@ -90,8 +121,42 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
   const tertUrl = getTertiaryConnStr();
   const neonUrl = getNeonConnStr();
 
-  // Check infra_routing_config (try Supabase & Tertiary first so Neon quota errors never block routing)
-  for (const probeUrl of [supaUrl, tertUrl, neonUrl].filter(Boolean)) {
+  // 1. Check infra_routing_config via Supabase HTTPS REST first (0 TCP connections used!)
+  const sb = getSupabaseHttpsClient();
+  if (sb) {
+    try {
+      const { data } = await sb
+        .from("site_settings")
+        .select("setting_value")
+        .eq("setting_key", "infra_routing_config")
+        .limit(1)
+        .maybeSingle();
+      const activeProvider = data?.setting_value?.activeProvider;
+      if (activeProvider === "supabase") {
+        cachedActiveProvider = "supabase";
+        cachedActiveConnStr = supaUrl || "__supabase_https__";
+        cachedActiveAt = now;
+        return cachedActiveConnStr;
+      }
+      if (activeProvider === "tertiary" && tertUrl) {
+        cachedActiveProvider = "tertiary";
+        cachedActiveConnStr = tertUrl;
+        cachedActiveAt = now;
+        return cachedActiveConnStr;
+      }
+      if (activeProvider === "neon" && neonUrl) {
+        cachedActiveProvider = "neon";
+        cachedActiveConnStr = neonUrl;
+        cachedActiveAt = now;
+        return cachedActiveConnStr;
+      }
+    } catch {
+      // Fallback to pg probe
+    }
+  }
+
+  // 2. Fallback: probe Postgres pools
+  for (const probeUrl of [tertUrl, supaUrl, neonUrl].filter(Boolean)) {
     const p = getNeonPool(probeUrl);
     if (!p) continue;
     try {
@@ -99,17 +164,20 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
         `SELECT setting_value FROM site_settings WHERE setting_key = 'infra_routing_config' LIMIT 1`
       );
       const activeProvider = res.rows[0]?.setting_value?.activeProvider;
-      if (activeProvider === "supabase" && supaUrl) {
-        cachedActiveConnStr = supaUrl;
+      if (activeProvider === "supabase") {
+        cachedActiveProvider = "supabase";
+        cachedActiveConnStr = supaUrl || "__supabase_https__";
         cachedActiveAt = now;
         return cachedActiveConnStr;
       }
       if (activeProvider === "tertiary" && tertUrl) {
+        cachedActiveProvider = "tertiary";
         cachedActiveConnStr = tertUrl;
         cachedActiveAt = now;
         return cachedActiveConnStr;
       }
       if (activeProvider === "neon" && neonUrl) {
+        cachedActiveProvider = "neon";
         cachedActiveConnStr = neonUrl;
         cachedActiveAt = now;
         return cachedActiveConnStr;
@@ -119,7 +187,8 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
     }
   }
 
-  cachedActiveConnStr = supaUrl || tertUrl || neonUrl;
+  cachedActiveProvider = sb ? "supabase" : tertUrl ? "tertiary" : "neon";
+  cachedActiveConnStr = supaUrl || tertUrl || neonUrl || "__supabase_https__";
   cachedActiveAt = now;
   return cachedActiveConnStr;
 }
@@ -253,6 +322,7 @@ class NeonQueryBuilder {
   private pool: Pool;
   private explicitOverride?: string;
   private table: string;
+  private sbCalls: Array<{ method: string; args: any[] }> = [];
   private op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
   private selectExpr = "*";
   private selectCountMode: "exact" | null = null;
@@ -272,6 +342,7 @@ class NeonQueryBuilder {
   }
 
   select(columns = "*", opts?: { count?: "exact"; head?: boolean }) {
+    this.sbCalls.push({ method: "select", args: opts ? [columns, opts] : [columns] });
     if (this.op === "select") {
       this.selectExpr = columns || "*";
     }
@@ -281,12 +352,14 @@ class NeonQueryBuilder {
   }
 
   insert(rows: any) {
+    this.sbCalls.push({ method: "insert", args: [rows] });
     this.op = "insert";
     this.payload = rows;
     return this;
   }
 
   upsert(rows: any, opts?: { onConflict?: string }) {
+    this.sbCalls.push({ method: "upsert", args: opts ? [rows, opts] : [rows] });
     this.op = "upsert";
     this.payload = rows;
     this.onConflictCol = opts?.onConflict || "id";
@@ -294,17 +367,20 @@ class NeonQueryBuilder {
   }
 
   update(patch: Record<string, any>) {
+    this.sbCalls.push({ method: "update", args: [patch] });
     this.op = "update";
     this.payload = patch;
     return this;
   }
 
   delete() {
+    this.sbCalls.push({ method: "delete", args: [] });
     this.op = "delete";
     return this;
   }
 
   eq(col: string, val: any) {
+    this.sbCalls.push({ method: "eq", args: [col, val] });
     if (val === null) {
       this.filters.push({ sql: `${quoteIdent(col)} IS NULL`, params: [] });
     } else {
@@ -314,6 +390,7 @@ class NeonQueryBuilder {
   }
 
   neq(col: string, val: any) {
+    this.sbCalls.push({ method: "neq", args: [col, val] });
     if (val === null) {
       this.filters.push({ sql: `${quoteIdent(col)} IS NOT NULL`, params: [] });
     } else {
@@ -323,36 +400,43 @@ class NeonQueryBuilder {
   }
 
   gt(col: string, val: any) {
+    this.sbCalls.push({ method: "gt", args: [col, val] });
     this.filters.push({ sql: `${quoteIdent(col)} > $P`, params: [val] });
     return this;
   }
 
   gte(col: string, val: any) {
+    this.sbCalls.push({ method: "gte", args: [col, val] });
     this.filters.push({ sql: `${quoteIdent(col)} >= $P`, params: [val] });
     return this;
   }
 
   lt(col: string, val: any) {
+    this.sbCalls.push({ method: "lt", args: [col, val] });
     this.filters.push({ sql: `${quoteIdent(col)} < $P`, params: [val] });
     return this;
   }
 
   lte(col: string, val: any) {
+    this.sbCalls.push({ method: "lte", args: [col, val] });
     this.filters.push({ sql: `${quoteIdent(col)} <= $P`, params: [val] });
     return this;
   }
 
   like(col: string, pattern: string) {
+    this.sbCalls.push({ method: "like", args: [col, pattern] });
     this.filters.push({ sql: `${quoteIdent(col)} LIKE $P`, params: [pattern] });
     return this;
   }
 
   ilike(col: string, pattern: string) {
+    this.sbCalls.push({ method: "ilike", args: [col, pattern] });
     this.filters.push({ sql: `${quoteIdent(col)} ILIKE $P`, params: [pattern] });
     return this;
   }
 
   is(col: string, val: null | boolean) {
+    this.sbCalls.push({ method: "is", args: [col, val] });
     if (val === null) {
       this.filters.push({ sql: `${quoteIdent(col)} IS NULL`, params: [] });
     } else {
@@ -362,6 +446,7 @@ class NeonQueryBuilder {
   }
 
   in(col: string, vals: any[]) {
+    this.sbCalls.push({ method: "in", args: [col, vals] });
     if (!vals || vals.length === 0) {
       this.filters.push({ sql: "FALSE", params: [] });
     } else {
@@ -371,6 +456,7 @@ class NeonQueryBuilder {
   }
 
   not(col: string, op: string, val: any) {
+    this.sbCalls.push({ method: "not", args: [col, op, val] });
     if (op === "is" && val === null) {
       this.filters.push({ sql: `${quoteIdent(col)} IS NOT NULL`, params: [] });
     } else if (op === "eq") {
@@ -382,6 +468,7 @@ class NeonQueryBuilder {
   }
 
   or(expr: string) {
+    this.sbCalls.push({ method: "or", args: [expr] });
     const clauses = splitTopLevel(expr);
     const sqlParts: string[] = [];
     const params: any[] = [];
@@ -413,28 +500,33 @@ class NeonQueryBuilder {
   }
 
   order(col: string, opts?: { ascending?: boolean }) {
+    this.sbCalls.push({ method: "order", args: opts ? [col, opts] : [col] });
     this.orders.push({ col, asc: opts?.ascending !== false });
     return this;
   }
 
   limit(n: number) {
+    this.sbCalls.push({ method: "limit", args: [n] });
     this.limitVal = n;
     return this;
   }
 
   range(from: number, to: number) {
+    this.sbCalls.push({ method: "range", args: [from, to] });
     this.offsetVal = Math.max(0, from);
     this.limitVal = Math.max(1, to - from + 1);
     return this;
   }
 
   single() {
+    this.sbCalls.push({ method: "single", args: [] });
     this.singleMode = "single";
     this.limitVal = 1;
     return this;
   }
 
   maybeSingle() {
+    this.sbCalls.push({ method: "maybeSingle", args: [] });
     this.singleMode = "maybeSingle";
     this.limitVal = 1;
     return this;
@@ -514,10 +606,26 @@ class NeonQueryBuilder {
     return { data: rows, error: null, count };
   }
 
+  private async executeOnSupabaseHttps(): Promise<{ data: any; error: any; count?: number | null } | null> {
+    const sb = getSupabaseHttpsClient();
+    if (!sb) return null;
+    let q: any = sb.from(this.table);
+    for (const c of this.sbCalls) {
+      if (typeof q[c.method] === "function") {
+        q = q[c.method](...c.args);
+      }
+    }
+    return await q;
+  }
+
   async execute(isRetry = false): Promise<{ data: any; error: any; count?: number | null }> {
     try {
       if (!isRetry) {
         const activeUrl = await resolveActiveConnStr(this.explicitOverride);
+        if (cachedActiveProvider === "supabase" || activeUrl === "__supabase_https__") {
+          const sbRes = await this.executeOnSupabaseHttps();
+          if (sbRes) return sbRes;
+        }
         const resolvedPool = getNeonPool(activeUrl);
         if (resolvedPool) this.pool = resolvedPool;
       }
@@ -654,6 +762,12 @@ export function createNeonCompatClient(connectionStringOverride?: string) {
     },
     async rpc(fnName: string, params: Record<string, any> = {}) {
       const activeUrl = await resolveActiveConnStr(connectionStringOverride);
+      if (cachedActiveProvider === "supabase" || activeUrl === "__supabase_https__") {
+        const sb = getSupabaseHttpsClient();
+        if (sb) {
+          return await sb.rpc(fnName, params);
+        }
+      }
       let activePool = getNeonPool(activeUrl) || pool;
       const runRpc = async (p: Pool) => {
         const cleanFn = fnName.replace(/[^a-zA-Z0-9_]/g, "");

@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 
 type ProviderReport = {
-  id: "neon" | "supabase" | "tertiary";
+  id: "neon" | "supabase" | "tertiary" | "prisma";
   name: string;
   role: string;
   configured: boolean;
@@ -44,7 +44,7 @@ type ProviderReport = {
 };
 
 type RoutingState = {
-  activeProvider: "neon" | "supabase" | "tertiary";
+  activeProvider: "neon" | "supabase" | "tertiary" | "prisma";
   autoFailoverEnabled: boolean;
   readOnlyMode: boolean;
   lastSyncAt: string | null;
@@ -76,7 +76,7 @@ export function InfrastructureManager() {
   const [routing, setRouting] = useState<RoutingState | null>(null);
   const [providers, setProviders] = useState<ProviderReport[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
-  const [confirmSwitchId, setConfirmSwitchId] = useState<"neon" | "supabase" | "tertiary" | null>(null);
+  const [confirmSwitchId, setConfirmSwitchId] = useState<"neon" | "supabase" | "tertiary" | "prisma" | null>(null);
 
   const fetchStatus = useCallback(async () => {
     setLoading(true);
@@ -159,7 +159,7 @@ export function InfrastructureManager() {
     }
   };
 
-  const handleSwitch = async (targetId: "neon" | "supabase" | "tertiary") => {
+  const handleSwitch = async (targetId: "neon" | "supabase" | "tertiary" | "prisma") => {
     setBusyAction(`switch_${targetId}`);
     setConfirmSwitchId(null);
     try {

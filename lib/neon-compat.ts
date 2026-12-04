@@ -41,7 +41,8 @@ function ensureNeonDnsFallback() {
         hostname &&
         (hostname.includes("neon.tech") ||
           hostname.includes("aivencloud.com") ||
-          hostname.includes("supabase.com"))
+          hostname.includes("supabase.com") ||
+          hostname.includes("prisma.io"))
       ) {
         const resolver = new dns.Resolver();
         resolver.setServers(["8.8.8.8", "1.1.1.1"]);
@@ -72,12 +73,16 @@ function getTertiaryConnStr(): string {
   return (process.env.TERTIARY_DATABASE_URL || "").trim();
 }
 
+function getPrismaConnStr(): string {
+  return (process.env.PRISMA_DATABASE_URL || process.env.QUATERNARY_DATABASE_URL || "").trim();
+}
+
 function getNeonConnStr(): string {
   return (process.env.DATABASE_URL || "").trim();
 }
 
 function getFallbackConnStrs(excludeUrl?: string): string[] {
-  return [getTertiaryConnStr(), getSupabaseConnStr(), getNeonConnStr()].filter(
+  return [getTertiaryConnStr(), getPrismaConnStr(), getSupabaseConnStr(), getNeonConnStr()].filter(
     (u) => Boolean(u) && u !== excludeUrl
   );
 }
@@ -106,6 +111,8 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
         ? "supabase"
         : cachedActiveConnStr === getTertiaryConnStr()
         ? "tertiary"
+        : cachedActiveConnStr === getPrismaConnStr()
+        ? "prisma"
         : cachedActiveConnStr === getNeonConnStr()
         ? "neon"
         : null;
@@ -119,6 +126,7 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
 
   const supaUrl = getSupabaseConnStr();
   const tertUrl = getTertiaryConnStr();
+  const prismaUrl = getPrismaConnStr();
   const neonUrl = getNeonConnStr();
 
   // 1. Check infra_routing_config via Supabase HTTPS REST first (0 TCP connections used!)
@@ -144,6 +152,12 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
         cachedActiveAt = now;
         return cachedActiveConnStr;
       }
+      if (activeProvider === "prisma" && prismaUrl) {
+        cachedActiveProvider = "prisma";
+        cachedActiveConnStr = prismaUrl;
+        cachedActiveAt = now;
+        return cachedActiveConnStr;
+      }
       if (activeProvider === "neon" && neonUrl) {
         cachedActiveProvider = "neon";
         cachedActiveConnStr = neonUrl;
@@ -156,7 +170,7 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
   }
 
   // 2. Fallback: probe Postgres pools
-  for (const probeUrl of [tertUrl, supaUrl, neonUrl].filter(Boolean)) {
+  for (const probeUrl of [tertUrl, prismaUrl, supaUrl, neonUrl].filter(Boolean)) {
     const p = getNeonPool(probeUrl);
     if (!p) continue;
     try {
@@ -176,6 +190,12 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
         cachedActiveAt = now;
         return cachedActiveConnStr;
       }
+      if (activeProvider === "prisma" && prismaUrl) {
+        cachedActiveProvider = "prisma";
+        cachedActiveConnStr = prismaUrl;
+        cachedActiveAt = now;
+        return cachedActiveConnStr;
+      }
       if (activeProvider === "neon" && neonUrl) {
         cachedActiveProvider = "neon";
         cachedActiveConnStr = neonUrl;
@@ -187,8 +207,8 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
     }
   }
 
-  cachedActiveProvider = sb ? "supabase" : tertUrl ? "tertiary" : "neon";
-  cachedActiveConnStr = supaUrl || tertUrl || neonUrl || "__supabase_https__";
+  cachedActiveProvider = sb ? "supabase" : tertUrl ? "tertiary" : prismaUrl ? "prisma" : "neon";
+  cachedActiveConnStr = supaUrl || tertUrl || prismaUrl || neonUrl || "__supabase_https__";
   cachedActiveAt = now;
   return cachedActiveConnStr;
 }
@@ -198,6 +218,7 @@ export function getNeonPool(connectionStringOverride?: string): Pool | null {
     connectionStringOverride ||
     getSupabaseConnStr() ||
     getTertiaryConnStr() ||
+    getPrismaConnStr() ||
     getNeonConnStr()
   ).trim();
   if (!connStr) return null;

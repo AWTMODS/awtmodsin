@@ -2,12 +2,12 @@ import { Pool } from "pg";
 import { getNeonPool } from "./neon-compat";
 import { getSiteSettings, resetDbClient, invalidateDbCache } from "./db";
 
-export type DbProviderId = "neon" | "supabase" | "tertiary";
+export type DbProviderId = "neon" | "supabase" | "tertiary" | "prisma";
 
 export interface DbProviderConfig {
   id: DbProviderId;
   name: string;
-  role: "Primary" | "Secondary" | "Tertiary";
+  role: "Primary" | "Secondary" | "Tertiary" | "Quaternary";
   configured: boolean;
   maskedHost: string | null;
 }
@@ -76,6 +76,9 @@ export function getProviderConnectionString(id: DbProviderId): string | null {
   if (id === "tertiary") {
     return (process.env.TERTIARY_DATABASE_URL || "").trim() || null;
   }
+  if (id === "prisma") {
+    return (process.env.PRISMA_DATABASE_URL || process.env.QUATERNARY_DATABASE_URL || "").trim() || null;
+  }
   return null;
 }
 
@@ -94,6 +97,7 @@ export function listConfiguredProviders(): DbProviderConfig[] {
   const neonUrl = getProviderConnectionString("neon");
   const supaUrl = getProviderConnectionString("supabase");
   const tertUrl = getProviderConnectionString("tertiary");
+  const prismaUrl = getProviderConnectionString("prisma");
 
   const list: DbProviderConfig[] = [
     {
@@ -121,12 +125,21 @@ export function listConfiguredProviders(): DbProviderConfig[] {
       maskedHost: maskHost(tertUrl),
     });
   }
+  if (prismaUrl) {
+    list.push({
+      id: "prisma",
+      name: "Prisma PostgreSQL",
+      role: "Quaternary",
+      configured: true,
+      maskedHost: maskHost(prismaUrl),
+    });
+  }
   return list;
 }
 
 export async function getInfraRoutingState(): Promise<InfraRoutingState> {
-  // Check primary Neon first, fallback to Supabase if Neon is down
-  for (const pid of ["neon", "supabase", "tertiary"] as DbProviderId[]) {
+  // Check primary Neon first, fallback to Supabase/Tertiary/Prisma if Neon is down
+  for (const pid of ["neon", "supabase", "tertiary", "prisma"] as DbProviderId[]) {
     const url = getProviderConnectionString(pid);
     if (!url) continue;
     const pool = getNeonPool(url);
@@ -147,7 +160,7 @@ export async function getInfraRoutingState(): Promise<InfraRoutingState> {
 }
 
 async function saveInfraRoutingState(state: InfraRoutingState): Promise<void> {
-  for (const pid of ["neon", "supabase", "tertiary"] as DbProviderId[]) {
+  for (const pid of ["neon", "supabase", "tertiary", "prisma"] as DbProviderId[]) {
     const url = getProviderConnectionString(pid);
     if (!url) continue;
     const pool = getNeonPool(url);
@@ -184,7 +197,7 @@ export async function logInfraAudit(
 }
 
 export async function getInfraAuditLogs(limit = 30) {
-  for (const pid of ["neon", "supabase"] as DbProviderId[]) {
+  for (const pid of ["neon", "supabase", "tertiary", "prisma"] as DbProviderId[]) {
     const url = getProviderConnectionString(pid);
     if (!url) continue;
     const pool = getNeonPool(url);

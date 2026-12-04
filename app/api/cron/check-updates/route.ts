@@ -53,16 +53,18 @@ export async function GET(req: Request) {
       notifyTelegram: true,
     });
 
-    // 5. Auto-sync active DB to healthy standby servers (e.g. Supabase -> Tertiary/Aiven)
+    // 5. Auto-sync active DB to healthy standby servers (e.g. Supabase -> Tertiary/Aiven, Prisma)
     let dbSyncResult: any = null;
     try {
       const routing = await getInfraRoutingState();
       const targets = listConfiguredProviders().filter((p) => p.id !== routing.activeProvider && p.configured);
+      const results: Record<string, any> = {};
       for (const t of targets) {
-        if (t.id === "tertiary") {
-          dbSyncResult = await syncDatabases(routing.activeProvider, "tertiary").catch(() => null);
+        if (t.id === "tertiary" || t.id === "prisma") {
+          results[t.id] = await syncDatabases(routing.activeProvider, t.id).catch(() => null);
         }
       }
+      dbSyncResult = Object.keys(results).length > 0 ? results : null;
     } catch {}
 
     return NextResponse.json({

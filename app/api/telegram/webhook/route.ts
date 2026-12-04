@@ -1365,9 +1365,22 @@ export async function POST(req: Request) {
           }
         }
 
-        if (data === "cloud_pick_dismiss" || data === "cloud_scrape_pkg" || data.startsWith("cloud_pick:")) {
+        if (
+          data === "cloud_pick_dismiss" ||
+          data.startsWith("cloud_pick_dismiss:") ||
+          data === "cloud_scrape_pkg" ||
+          data.startsWith("cloud_scrape_pkg:") ||
+          data.startsWith("cloud_pick:")
+        ) {
           const supabasePick = getDbClient();
-          const pickKey = `cloud_pick_${adminChatId}`;
+          const parts = data.split(":");
+          const pickToken =
+            data.startsWith("cloud_pick:") && parts.length >= 3
+              ? parts[2]
+              : data.startsWith("cloud_scrape_pkg:") && parts.length >= 2
+              ? parts[1]
+              : null;
+          const pickKey = pickToken ? `cloud_pick_${adminChatId}_${pickToken}` : `cloud_pick_${adminChatId}`;
           const { data: pickRow } = supabasePick
             ? await supabasePick
                 .from("site_settings")
@@ -1376,11 +1389,10 @@ export async function POST(req: Request) {
                 .maybeSingle()
             : { data: null };
 
-          if (supabasePick) {
-            await supabasePick.from("site_settings").delete().eq("setting_key", pickKey);
-          }
-
-          if (data === "cloud_pick_dismiss") {
+          if (data === "cloud_pick_dismiss" || data.startsWith("cloud_pick_dismiss:")) {
+            if (supabasePick) {
+              await supabasePick.from("site_settings").delete().eq("setting_key", pickKey);
+            }
             await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1396,9 +1408,28 @@ export async function POST(req: Request) {
             return NextResponse.json({ ok: true });
           }
 
-          const pickPayload = pickRow?.setting_value;
+          // Fallback: parse File, Package, and Link directly from the Telegram message text
+          // so older or concurrent unmatched messages never expire!
+          const msgText = cq.message?.text || cq.message?.caption || "";
+          const fallbackFile = msgText.match(/File:\s*([^\n\r]+)/i)?.[1]?.trim() || "";
+          const fallbackPkg = msgText.match(/Package:\s*([a-zA-Z0-9._-]+)/i)?.[1]?.trim() || null;
+          const fallbackUrl = msgText.match(/Link:\s*(https?:\/\/[^\s]+)/i)?.[1]?.trim() || "";
+          const fallbackParsed = fallbackFile ? parseApkReleaseInfo(fallbackFile, msgText, 0) : null;
 
-          if (data === "cloud_scrape_pkg") {
+          const pickPayload = pickRow?.setting_value?.extractedUrl
+            ? pickRow.setting_value
+            : fallbackUrl
+            ? {
+                extractedFileName: fallbackFile,
+                extractedSize: fallbackParsed?.fileSize || "Latest",
+                extractedUrl: fallbackUrl,
+                detectedPkg: fallbackPkg,
+                versionName: fallbackParsed?.versionName,
+                versionCode: fallbackParsed?.versionCode,
+              }
+            : null;
+
+          if (data === "cloud_scrape_pkg" || data.startsWith("cloud_scrape_pkg:")) {
             const targetPkg = pickPayload?.detectedPkg;
             if (!targetPkg || !pickPayload?.extractedUrl) {
               await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
@@ -1559,7 +1590,7 @@ export async function POST(req: Request) {
             }
           }
 
-          const pickedAppId = data.slice("cloud_pick:".length);
+          const pickedAppId = data.split(":")[1] || "";
           const pickedApp = await getApplicationById(pickedAppId);
 
           if (!pickedApp || !pickPayload?.extractedUrl) {
@@ -3379,10 +3410,11 @@ export async function POST(req: Request) {
               : rawExtractedPkg.replace(/_/g, ".")
             : null;
 
+          const pickToken = Math.random().toString(36).slice(2, 8);
           if (supabaseCloud && (topCandidates.length > 0 || detectedPkg)) {
             await supabaseCloud.from("site_settings").upsert(
               {
-                setting_key: `cloud_pick_${adminChatId}`,
+                setting_key: `cloud_pick_${adminChatId}_${pickToken}`,
                 setting_value: {
                   extractedFileName,
                   extractedSize,
@@ -3402,19 +3434,19 @@ export async function POST(req: Request) {
           const candidateButtons: Array<Array<{ text: string; callback_data: string }>> = topCandidates.map((c) => [
             {
               text: `✅ ${c.name.length > 34 ? `${c.name.slice(0, 33)}…` : c.name}`,
-              callback_data: `cloud_pick:${c.id}`,
+              callback_data: `cloud_pick:${c.id}:${pickToken}`,
             },
           ]);
           if (detectedPkg) {
             candidateButtons.push([
               {
                 text: `✨ Scrape Play Store & Sync (${detectedPkg.length > 22 ? `${detectedPkg.slice(0, 21)}…` : detectedPkg})`,
-                callback_data: "cloud_scrape_pkg",
+                callback_data: `cloud_scrape_pkg:${pickToken}`,
               },
             ]);
           }
           if (candidateButtons.length > 0) {
-            candidateButtons.push([{ text: "❌ Dismiss", callback_data: "cloud_pick_dismiss" }]);
+            candidateButtons.push([{ text: "❌ Dismiss", callback_data: `cloud_pick_dismiss:${pickToken}` }]);
           }
 
           await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {

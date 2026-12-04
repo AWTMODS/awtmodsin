@@ -3457,17 +3457,117 @@ export async function POST(req: Request) {
 
         const pkgMatch =
           replyCaption.match(/Package:\s*<[^>]+>([^<]+)<\/[^>]+>/i) ||
-          replyCaption.match(/Package:\s*([a-zA-Z0-9._]+)/i);
+          replyCaption.match(/Package:\s*([a-zA-Z0-9._-]+)/i);
         const pkgName = pkgMatch ? pkgMatch[1].trim().toLowerCase() : null;
+        const appTitleMatch = replyCaption.match(/App:\s*([^\n\r]+)/i);
+        const replyAppTitle = appTitleMatch ? appTitleMatch[1].trim() : null;
+
+        if (!newDownloadUrl) {
+          await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: adminChatId,
+              reply_to_message_id: message.message_id,
+              text: "⚠️ <b>No download link found in your reply.</b>\nPlease reply with a valid <code>https://...</code> link (e.g. DevUploads).",
+              parse_mode: "HTML",
+            }),
+          }).catch(() => {});
+          return NextResponse.json({ ok: true, replyMissingUrl: true });
+        }
 
         if (pkgName && newDownloadUrl) {
           const supabase = getDbClient();
           if (supabase) {
-            const { data: appData } = await supabase
+            let { data: appData } = await supabase
               .from("applications")
               .select("id, name, slug, package_name, icon_url, banner_url")
               .ilike("package_name", pkgName)
               .maybeSingle();
+
+            // Fallback: try matching by App title if package_name lookup missed
+            if (!appData && replyAppTitle) {
+              const cleanTitle = replyAppTitle.replace(/\s*\([^)]*\)\s*/g, "").trim();
+              if (cleanTitle) {
+                const byName = await supabase
+                  .from("applications")
+                  .select("id, name, slug, package_name, icon_url, banner_url")
+                  .ilike("name", `%${cleanTitle}%`)
+                  .limit(1)
+                  .maybeSingle();
+                appData = byName.data;
+              }
+            }
+
+            // Fallback: auto-create from Google Play Store if still not in database
+            if (!appData && pkgName !== "unknown" && pkgName.includes(".")) {
+              try {
+                const { getCategories, createApplication } = await import("@/lib/db");
+                const gplayMod = await import("google-play-scraper");
+                const gplay = (gplayMod as any).default || gplayMod;
+                const [detail, categories] = await Promise.all([
+                  Promise.race([
+                    gplay.app({ appId: pkgName, lang: "en", country: "us" }),
+                    new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+                  ]).catch(() => null),
+                  getCategories(),
+                ]);
+                const baseTitle = (detail?.title || replyAppTitle || pkgName).split(":")[0].split(" - ")[0].trim();
+                const finalTitle = baseTitle.toLowerCase().includes("mod") ? baseTitle : `${baseTitle} MOD APK (Premium Unlocked)`;
+                const cleanSlug = baseTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 75) + "-mod";
+                const verMatch = replyCaption.match(/Version Code:\s*v?\d+\s*\(([^)]+)\)/i);
+                const verStr = verMatch?.[1]?.trim() || (detail?.version && detail.version !== "VARY" ? `v${detail.version}` : "vLatest");
+                const createdApp = await createApplication({
+                  name: finalTitle,
+                  slug: cleanSlug,
+                  package_name: pkgName,
+                  developer: "Aadith C V",
+                  category_id: categories[0]?.id || "",
+                  platform: "android",
+                  short_description: (detail?.summary || `${baseTitle} MOD APK with premium features unlocked.`).slice(0, 160),
+                  description: detail?.description || `${finalTitle} for Android.`,
+                  icon_url: detail?.icon || "/icons/default-app.png",
+                  banner_url: detail?.headerImage || null,
+                  android_requirement: "Android 7.0+",
+                  is_featured: false,
+                  is_trending: false,
+                  status: "published",
+                  screenshots: Array.isArray(detail?.screenshots) ? detail.screenshots.slice(0, 6) : [],
+                  mod_features: ["Premium Unlocked", "Ad-Free Experience", "Safe & Verified Build"],
+                  version: {
+                    version_name: verStr.startsWith("v") ? verStr : `v${verStr}`,
+                    version_code: 1,
+                    file_size: detail?.size && detail.size !== "VARY" ? detail.size : "Varies with device",
+                    architecture: "arm64-v8a",
+                    android_requirement: "Android 7.0+",
+                    release_notes: "Patched APK release with premium features unlocked.",
+                    is_latest: true,
+                    status: "published",
+                    download_sources: [
+                      {
+                        download_type: "external",
+                        hosting_provider: newDownloadUrl.includes("t.me") ? "telegram" : "custom",
+                        download_url: newDownloadUrl,
+                        mirror_name: newDownloadUrl.includes("devuploads") ? "DevUploads Fast Mirror" : "Download Mirror",
+                        is_primary: true,
+                      },
+                    ],
+                  },
+                } as any);
+                if (createdApp?.id) {
+                  appData = {
+                    id: createdApp.id,
+                    name: createdApp.name,
+                    slug: createdApp.slug,
+                    package_name: createdApp.package_name,
+                    icon_url: createdApp.icon_url,
+                    banner_url: createdApp.banner_url,
+                  };
+                }
+              } catch (autoErr) {
+                console.warn("Auto-create on Patcher reply failed:", autoErr);
+              }
+            }
 
             if (appData) {
               let { data: verData } = await supabase
@@ -3614,6 +3714,16 @@ export async function POST(req: Request) {
         }
 
         // Never fall through to Mod Webpage Scraper when replying to a Staged Patcher message
+        await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: adminChatId,
+            reply_to_message_id: message.message_id,
+            text: `⚠️ <b>Could not match app</b> for package <code>${escapeHtml(pkgName || "unknown")}</code>. Please create or publish it from /admin/patcher.`,
+            parse_mode: "HTML",
+          }),
+        }).catch(() => {});
         return NextResponse.json({ ok: true, replyHandledNoMatch: pkgName || null });
       }
     }

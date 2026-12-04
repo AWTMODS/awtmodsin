@@ -53,6 +53,20 @@ export async function POST(req: Request) {
       return NextResponse.json(result, { status: result.success ? 200 : 400 });
     }
 
+    if (action === "sync_all") {
+      const routing = await getInfraRoutingState();
+      const source = routing.activeProvider;
+      const providers = listConfiguredProviders().filter((p) => p.id !== source && p.configured);
+      const results: Record<string, any> = {};
+      let anySuccess = false;
+      for (const p of providers) {
+        const res = await syncDatabases(source, p.id);
+        results[p.id] = res;
+        if (res.success) anySuccess = true;
+      }
+      return NextResponse.json({ success: anySuccess, source, results }, { status: anySuccess ? 200 : 400 });
+    }
+
     if (action === "switch") {
       const targetId = body.targetId as DbProviderId;
       const reason = String(body.reason || "Manual switch from Admin Panel");

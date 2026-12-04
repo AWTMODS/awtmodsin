@@ -3,6 +3,7 @@ import { checkPlayStoreUpdates } from "@/lib/playstore-radar";
 import { processDueScheduledPosts } from "@/lib/telegram-scheduler";
 import { checkAndSendVipExpiryReminders, processDueVipAutoDeletes } from "@/lib/telegram-vip";
 import { checkCompetitorModReleases } from "@/lib/competitor-radar";
+import { getInfraRoutingState, listConfiguredProviders, syncDatabases } from "@/lib/db-infra";
 import { getSiteSettings } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
@@ -52,6 +53,18 @@ export async function GET(req: Request) {
       notifyTelegram: true,
     });
 
+    // 5. Auto-sync active DB to healthy standby servers (e.g. Supabase -> Tertiary/Aiven)
+    let dbSyncResult: any = null;
+    try {
+      const routing = await getInfraRoutingState();
+      const targets = listConfiguredProviders().filter((p) => p.id !== routing.activeProvider && p.configured);
+      for (const t of targets) {
+        if (t.id === "tertiary") {
+          dbSyncResult = await syncDatabases(routing.activeProvider, "tertiary").catch(() => null);
+        }
+      }
+    } catch {}
+
     return NextResponse.json({
       success: true,
       timestamp: new Date().toISOString(),
@@ -59,6 +72,7 @@ export async function GET(req: Request) {
       vipExpiryReminders: expiryRes,
       competitorRadar: competitorRes,
       playStoreRadar: radarResult,
+      dbSyncResult,
     });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Cron scan failed" }, { status: 500 });

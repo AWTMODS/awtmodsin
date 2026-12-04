@@ -139,6 +139,26 @@ export function InfrastructureManager() {
     }
   };
 
+  const handleSyncAll = async () => {
+    setBusyAction("sync_all");
+    try {
+      const res = await fetch("/api/admin/infrastructure", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync_all" }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        toast.success("Synced active database to all healthy backup servers!");
+      } else {
+        toast.error(data.error || "Sync All failed");
+      }
+      await fetchStatus();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleSwitch = async (targetId: "neon" | "supabase" | "tertiary") => {
     setBusyAction(`switch_${targetId}`);
     setConfirmSwitchId(null);
@@ -202,6 +222,20 @@ export function InfrastructureManager() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="default"
+              disabled={busyAction !== null}
+              onClick={handleSyncAll}
+              className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              {busyAction === "sync_all" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              Sync Active → All Healthy
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -334,15 +368,30 @@ export function InfrastructureManager() {
                 {busyAction === `test_${p.id}` ? "Testing..." : "Test Connection"}
               </Button>
               {!p.isActive && (
-                <Button
-                  size="sm"
-                  variant="default"
-                  disabled={!p.healthy || busyAction !== null}
-                  onClick={() => setConfirmSwitchId(p.id)}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                >
-                  Use as Active Database
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!p.healthy || busyAction !== null || !routing}
+                    onClick={() => routing && handleSync(routing.activeProvider, p.id)}
+                  >
+                    {busyAction === `sync_${routing?.activeProvider}_${p.id}` ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                    ) : (
+                      <ArrowLeftRight className="h-3.5 w-3.5 mr-1.5" />
+                    )}
+                    Sync from Active
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={!p.healthy || busyAction !== null}
+                    onClick={() => setConfirmSwitchId(p.id)}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                  >
+                    Use as Active Database
+                  </Button>
+                </>
               )}
             </div>
           </div>

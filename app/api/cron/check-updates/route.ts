@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { checkPlayStoreUpdates } from "@/lib/playstore-radar";
 import { processDueScheduledPosts } from "@/lib/telegram-scheduler";
-import { checkAndSendVipExpiryReminders } from "@/lib/telegram-vip";
+import { checkAndSendVipExpiryReminders, processDueVipAutoDeletes } from "@/lib/telegram-vip";
 import { checkCompetitorModReleases } from "@/lib/competitor-radar";
 import { getSiteSettings } from "@/lib/db";
 
@@ -24,12 +24,15 @@ export async function GET(req: Request) {
       error: err.message,
     }));
 
-    // 2. Process VIP Expiry Reminders (3 days prior)
-    const expiryRes = await checkAndSendVipExpiryReminders(token).catch((err) => ({
-      notifiedCount: 0,
-      users: [],
-      error: err.message,
-    }));
+    // 2. Process VIP Expiry Reminders (3 days prior) & Auto-Delete expired VIP APK messages
+    const [expiryRes] = await Promise.all([
+      checkAndSendVipExpiryReminders(token).catch((err) => ({
+        notifiedCount: 0,
+        users: [],
+        error: err.message,
+      })),
+      processDueVipAutoDeletes(token).catch(() => 0),
+    ]);
 
     // 3. Competitor Mod Radar (only runs if enabled in Admin Panel)
     const competitorRes = await checkCompetitorModReleases({

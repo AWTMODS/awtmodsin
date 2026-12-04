@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { getSiteSettings, getApplicationBySlug, getApplicationById, getApplications, getCategories, createApplication, getDbClient, invalidateDbCache, getSiteStats, createModRequest, deleteApplication, autoCompleteMatchingRequests } from "@/lib/db";
-import { isUserVip, recordUserInteraction, activateUserVip } from "@/lib/telegram-vip";
+import {
+  isUserVip,
+  recordUserInteraction,
+  activateUserVip,
+  queueVipAutoDelete,
+  processDueVipAutoDeletes,
+} from "@/lib/telegram-vip";
 import { broadcastToTelegram } from "@/lib/telegram-broadcast";
 import { checkAndMarkTelegramUpdate } from "@/lib/telegram-dedup";
 import { cleanAppSlug } from "@/lib/utils";
@@ -501,6 +507,9 @@ export async function POST(req: Request) {
     if (!token) {
       return NextResponse.json({ error: "Bot token not configured" }, { status: 400 });
     }
+
+    // Clean up any expired VIP APK deliveries in the background
+    processDueVipAutoDeletes(token).catch(() => {});
 
     const body = await req.json();
 
@@ -5135,6 +5144,11 @@ export async function POST(req: Request) {
         }
 
         let fileSent = false;
+        const autoDeleteMinutes = settings.telegramVipAutoDeleteMinutes ?? 10;
+        const autoDeleteWarning =
+          autoDeleteMinutes > 0
+            ? `\n\n⏳ <b>Notice:</b> This APK file will be automatically deleted in <b>${autoDeleteMinutes} minute${autoDeleteMinutes === 1 ? "" : "s"}</b>. Please download or save it now!`
+            : "";
 
         // 1. Send Document directly into chat via Telegram file_id (instant & guaranteed APK delivery)
         if (tgSource?.storage_key) {
@@ -5150,13 +5164,17 @@ export async function POST(req: Request) {
                   `📦 <b>App:</b> ${app.name}\n` +
                   `🏷️ <b>Version:</b> ${version?.version_name || "Latest"}\n` +
                   `📊 <b>Size:</b> ${version?.file_size || "APK"}\n\n` +
-                  `👑 <i>Thank you for being an AWTMods VIP Member! Tap above to install directly to your device.</i>`
+                  `👑 <i>Thank you for being an AWTMods VIP Member! Tap above to install directly to your device.</i>` +
+                  autoDeleteWarning
                 ),
                 parse_mode: "HTML",
               }),
             });
             const docJson = await docRes.json();
             fileSent = docJson.ok;
+            if (docJson.ok && docJson.result?.message_id && autoDeleteMinutes > 0) {
+              queueVipAutoDelete(chatId, docJson.result.message_id, autoDeleteMinutes).catch(() => {});
+            }
           } catch (err) {
             console.warn("sendDocument by file_id error:", err);
           }
@@ -5197,13 +5215,17 @@ export async function POST(req: Request) {
                     `⚡ <b>VIP Direct Download Delivered!</b>\n\n` +
                     `📦 <b>App:</b> ${app.name}\n` +
                     `🏷️ <b>Version:</b> ${version?.version_name || "Latest"}\n\n` +
-                    `👑 <i>Thank you for being an AWTMods VIP Member! Tap above to install directly.</i>`
+                    `👑 <i>Thank you for being an AWTMods VIP Member! Tap above to install directly.</i>` +
+                    autoDeleteWarning
                   ),
                   parse_mode: "HTML",
                 }),
               });
               const copyJson = await copyRes.json();
               fileSent = copyJson.ok;
+              if (copyJson.ok && copyJson.result?.message_id && autoDeleteMinutes > 0) {
+                queueVipAutoDelete(chatId, copyJson.result.message_id, autoDeleteMinutes).catch(() => {});
+              }
             } catch (err) {
               console.warn("copyMessage err:", err);
             }
@@ -5245,13 +5267,17 @@ export async function POST(req: Request) {
                     `📦 <b>App:</b> ${app.name}\n` +
                     `🏷️ <b>Version:</b> ${version?.version_name || "Latest"}\n` +
                     `📊 <b>Size:</b> ${version?.file_size || "APK"}\n\n` +
-                    `👑 <i>Thank you for being an AWTMods VIP Member! Tap above to install directly to your device.</i>`
+                    `👑 <i>Thank you for being an AWTMods VIP Member! Tap above to install directly to your device.</i>` +
+                    autoDeleteWarning
                   ),
                   parse_mode: "HTML",
                 }),
               });
               const docJson = await docRes.json();
               fileSent = docJson.ok;
+              if (docJson.ok && docJson.result?.message_id && autoDeleteMinutes > 0) {
+                queueVipAutoDelete(chatId, docJson.result.message_id, autoDeleteMinutes).catch(() => {});
+              }
             } catch (err) {
               console.warn("sendDocument fallback err:", err);
             }
@@ -5567,6 +5593,11 @@ export async function POST(req: Request) {
             }
 
             let sentDirect = false;
+            const autoDeleteMinutes2 = settings.telegramVipAutoDeleteMinutes ?? 10;
+            const autoDeleteWarning2 =
+              autoDeleteMinutes2 > 0
+                ? `\n\n⏳ <b>Notice:</b> This APK file will be automatically deleted in <b>${autoDeleteMinutes2} minute${autoDeleteMinutes2 === 1 ? "" : "s"}</b>. Please download or save it now!`
+                : "";
             if (tgSource?.storage_key) {
               try {
                 const docRes = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
@@ -5580,13 +5611,17 @@ export async function POST(req: Request) {
                       `📦 <b>App:</b> ${targetApp.name}\n` +
                       `🏷️ <b>Version:</b> ${version?.version_name || "Latest"}\n` +
                       `📊 <b>Size:</b> ${version?.file_size || "APK"}\n\n` +
-                      `👑 <i>VIP Pass Active. Tap above to install directly!</i>`
+                      `👑 <i>VIP Pass Active. Tap above to install directly!</i>` +
+                      autoDeleteWarning2
                     ),
                     parse_mode: "HTML",
                   }),
                 });
                 const docJson = await docRes.json();
                 sentDirect = docJson.ok;
+                if (docJson.ok && docJson.result?.message_id && autoDeleteMinutes2 > 0) {
+                  queueVipAutoDelete(chatId, docJson.result.message_id, autoDeleteMinutes2).catch(() => {});
+                }
               } catch {}
             }
 
@@ -5624,13 +5659,17 @@ export async function POST(req: Request) {
                         `⚡ <b>VIP Direct Download Delivered!</b>\n\n` +
                         `📦 <b>App:</b> ${targetApp.name}\n` +
                         `🏷️ <b>Version:</b> ${version?.version_name || "Latest"}\n\n` +
-                        `👑 <i>VIP Pass Active. Tap above to install directly!</i>`
+                        `👑 <i>VIP Pass Active. Tap above to install directly!</i>` +
+                        autoDeleteWarning2
                       ),
                       parse_mode: "HTML",
                     }),
                   });
                   const copyJson = await copyRes.json();
                   sentDirect = copyJson.ok;
+                  if (copyJson.ok && copyJson.result?.message_id && autoDeleteMinutes2 > 0) {
+                    queueVipAutoDelete(chatId, copyJson.result.message_id, autoDeleteMinutes2).catch(() => {});
+                  }
                 } catch {}
               }
             }

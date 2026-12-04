@@ -561,3 +561,112 @@ export async function checkAndSendVipExpiryReminders(token: string): Promise<{
   };
 }
 
+export interface VipAutoDeleteItem {
+  chatId: number | string;
+  messageId: number;
+  deleteAt: number; // epoch ms
+}
+
+const VIP_AUTO_DELETE_KEY = "telegram_vip_auto_delete_queue";
+
+/**
+ * Queues a delivered VIP APK message to be auto-deleted after `delayMinutes`.
+ */
+export async function queueVipAutoDelete(
+  chatId: number | string,
+  messageId: number | undefined,
+  delayMinutes: number
+): Promise<void> {
+  if (!messageId || !delayMinutes || delayMinutes <= 0) return;
+  const supabase = getDbClient();
+  if (!supabase) return;
+
+  try {
+    const { data } = await supabase
+      .from("site_settings")
+      .select("setting_value")
+      .eq("setting_key", VIP_AUTO_DELETE_KEY)
+      .maybeSingle();
+
+    const queue: VipAutoDeleteItem[] = Array.isArray(data?.setting_value)
+      ? data.setting_value
+      : [];
+
+    queue.push({
+      chatId,
+      messageId,
+      deleteAt: Date.now() + delayMinutes * 60 * 1000,
+    });
+
+    await supabase.from("site_settings").upsert(
+      {
+        setting_key: VIP_AUTO_DELETE_KEY,
+        setting_value: queue.slice(-200),
+      },
+      { onConflict: "setting_key" }
+    );
+  } catch (err) {
+    console.warn("queueVipAutoDelete error:", err);
+  }
+}
+
+/**
+ * Deletes any VIP APK messages whose auto-delete timer has expired.
+ */
+export async function processDueVipAutoDeletes(botToken?: string): Promise<number> {
+  const supabase = getDbClient();
+  if (!supabase) return 0;
+
+  try {
+    const { data } = await supabase
+      .from("site_settings")
+      .select("setting_value")
+      .eq("setting_key", VIP_AUTO_DELETE_KEY)
+      .maybeSingle();
+
+    const queue: VipAutoDeleteItem[] = Array.isArray(data?.setting_value)
+      ? data.setting_value
+      : [];
+
+    if (queue.length === 0) return 0;
+
+    const now = Date.now();
+    const due = queue.filter((item) => item.deleteAt <= now);
+    if (due.length === 0) return 0;
+
+    const token = botToken || process.env.TELEGRAM_BOT_TOKEN;
+    if (!token) return 0;
+
+    let deletedCount = 0;
+    for (const item of due) {
+      try {
+        await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: item.chatId,
+            message_id: item.messageId,
+          }),
+        });
+        deletedCount++;
+      } catch {
+        // Ignore already-deleted or inaccessible messages
+      }
+    }
+
+    const remaining = queue.filter((item) => item.deleteAt > now);
+    await supabase.from("site_settings").upsert(
+      {
+        setting_key: VIP_AUTO_DELETE_KEY,
+        setting_value: remaining,
+      },
+      { onConflict: "setting_key" }
+    );
+
+    return deletedCount;
+  } catch (err) {
+    console.warn("processDueVipAutoDeletes error:", err);
+    return 0;
+  }
+}
+

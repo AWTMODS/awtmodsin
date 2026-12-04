@@ -438,6 +438,28 @@ export function BotManager({ initialSettings, initialVipUsers }: BotManagerProps
                   Amount pre-filled in the UPI QR Code for instant 1-click payment.
                 </p>
               </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold uppercase text-foreground">
+                  VIP APK Auto-Delete (Minutes)
+                </label>
+                <Input
+                  type="number"
+                  min={0}
+                  value={settings.telegramVipAutoDeleteMinutes ?? 10}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    setSettings({
+                      ...settings,
+                      telegramVipAutoDeleteMinutes: Number.isNaN(parsed) ? 0 : Math.max(0, parsed),
+                    });
+                  }}
+                  className="rounded-xl text-xs font-mono"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Automatically deletes delivered APK files from VIP user chats after this many minutes (0 = never delete).
+                </p>
+              </div>
             </div>
 
             {/* Right Column: Live Generated QR Preview Card */}

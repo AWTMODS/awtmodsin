@@ -1367,6 +1367,7 @@ export async function getSiteSettings(): Promise<SiteSettings> {
           "telegram_scheduled_posts",
           "community_mod_requests",
           "telegram_processed_updates",
+          "telegram_vip_auto_delete_queue",
         ]);
       if (!error && data && data.length > 0) {
         const settingsObj: any = { ...initialSiteSettings };

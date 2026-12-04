@@ -163,6 +163,7 @@ export const initialSiteSettings: SiteSettings = {
   telegramAutoPostEnabled: true,
   telegramBotUsername: "awtmods_bot",
   telegramVipPrice: 20,
+  telegramVipAutoDeleteMinutes: 10,
   telegramUpiId: "awtmods@upi",
   telegramUpiName: "AWTMods VIP",
   telegramBroadcastMode: "bot_inline",

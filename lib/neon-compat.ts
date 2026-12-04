@@ -64,6 +64,8 @@ function isQuotaOrConnError(err: any): boolean {
   return (
     msg.includes("quota") ||
     msg.includes("exceeded") ||
+    msg.includes("max clients") ||
+    msg.includes("emaxconnsession") ||
     msg.includes("enotfound") ||
     msg.includes("econnrefused") ||
     msg.includes("etimedout") ||
@@ -123,21 +125,25 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
 }
 
 export function getNeonPool(connectionStringOverride?: string): Pool | null {
-  const connStr = (
+  let connStr = (
     connectionStringOverride ||
     getSupabaseConnStr() ||
     getTertiaryConnStr() ||
     getNeonConnStr()
   ).trim();
   if (!connStr) return null;
+  // Ensure pg-connection-string does not reject self-signed CAs (e.g. Aiven) when sslmode=require is in URI
+  if (connStr.includes("sslmode=require") && !connStr.includes("uselibpqcompat=")) {
+    connStr = connStr.replace("sslmode=require", "sslmode=no-verify");
+  }
   let pool = poolsByConnStr.get(connStr);
   if (!pool) {
     ensureNeonDnsFallback();
     pool = new Pool({
       connectionString: connStr,
       ssl: { rejectUnauthorized: false },
-      max: 5,
-      idleTimeoutMillis: 20000,
+      max: 3,
+      idleTimeoutMillis: 15000,
       connectionTimeoutMillis: 10000,
     });
     poolsByConnStr.set(connStr, pool);

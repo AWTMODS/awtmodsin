@@ -13,7 +13,14 @@ function ensureNeonDnsFallback() {
       options = {};
     }
     return (origLookup as any).call(dns, hostname, options, (err: any, address: any, family: any) => {
-      if (err && err.code === "ENOTFOUND" && hostname && hostname.includes("neon.tech")) {
+      if (
+        err &&
+        err.code === "ENOTFOUND" &&
+        hostname &&
+        (hostname.includes("neon.tech") ||
+          hostname.includes("aivencloud.com") ||
+          hostname.includes("supabase.com"))
+      ) {
         const resolver = new dns.Resolver();
         resolver.setServers(["8.8.8.8", "1.1.1.1"]);
         return resolver.resolve4(hostname, (rErr, addrs) => {
@@ -38,8 +45,18 @@ function getSupabaseConnStr(): string {
   return (process.env.SUPABASE_DATABASE_URL || process.env.SECONDARY_DATABASE_URL || "").trim();
 }
 
+function getTertiaryConnStr(): string {
+  return (process.env.TERTIARY_DATABASE_URL || "").trim();
+}
+
 function getNeonConnStr(): string {
   return (process.env.DATABASE_URL || "").trim();
+}
+
+function getFallbackConnStrs(excludeUrl?: string): string[] {
+  return [getSupabaseConnStr(), getTertiaryConnStr(), getNeonConnStr()].filter(
+    (u) => Boolean(u) && u !== excludeUrl
+  );
 }
 
 function isQuotaOrConnError(err: any): boolean {
@@ -68,10 +85,11 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
   }
 
   const supaUrl = getSupabaseConnStr();
+  const tertUrl = getTertiaryConnStr();
   const neonUrl = getNeonConnStr();
 
-  // Check infra_routing_config (try Supabase first if configured so Neon quota errors never block routing)
-  for (const probeUrl of [supaUrl, neonUrl].filter(Boolean)) {
+  // Check infra_routing_config (try Supabase & Tertiary first so Neon quota errors never block routing)
+  for (const probeUrl of [supaUrl, tertUrl, neonUrl].filter(Boolean)) {
     const p = getNeonPool(probeUrl);
     if (!p) continue;
     try {
@@ -84,8 +102,8 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
         cachedActiveAt = now;
         return cachedActiveConnStr;
       }
-      if (activeProvider === "tertiary" && process.env.TERTIARY_DATABASE_URL) {
-        cachedActiveConnStr = process.env.TERTIARY_DATABASE_URL.trim();
+      if (activeProvider === "tertiary" && tertUrl) {
+        cachedActiveConnStr = tertUrl;
         cachedActiveAt = now;
         return cachedActiveConnStr;
       }
@@ -99,13 +117,18 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
     }
   }
 
-  cachedActiveConnStr = neonUrl || supaUrl;
+  cachedActiveConnStr = supaUrl || tertUrl || neonUrl;
   cachedActiveAt = now;
   return cachedActiveConnStr;
 }
 
 export function getNeonPool(connectionStringOverride?: string): Pool | null {
-  const connStr = (connectionStringOverride || getNeonConnStr() || getSupabaseConnStr()).trim();
+  const connStr = (
+    connectionStringOverride ||
+    getSupabaseConnStr() ||
+    getTertiaryConnStr() ||
+    getNeonConnStr()
+  ).trim();
   if (!connStr) return null;
   let pool = poolsByConnStr.get(connStr);
   if (!pool) {
@@ -589,16 +612,17 @@ class NeonQueryBuilder {
 
       return { data: null, error: null };
     } catch (err: any) {
-      // Auto-failover to Supabase pool if Neon hits quota or network error
-      const supaUrl = getSupabaseConnStr();
-      if (!isRetry && !this.explicitOverride && supaUrl && isQuotaOrConnError(err)) {
-        const fallbackPool = getNeonPool(supaUrl);
-        if (fallbackPool && fallbackPool !== this.pool) {
-          console.warn("[DB Failover] Switching active pool to Supabase due to:", err?.message || err);
-          cachedActiveConnStr = supaUrl;
-          cachedActiveAt = Date.now();
-          this.pool = fallbackPool;
-          return this.execute(true);
+      // Auto-failover across configured servers (Supabase -> Tertiary -> Neon) on quota or network error
+      if (!isRetry && !this.explicitOverride && isQuotaOrConnError(err)) {
+        for (const fallbackUrl of getFallbackConnStrs(cachedActiveConnStr || undefined)) {
+          const fallbackPool = getNeonPool(fallbackUrl);
+          if (fallbackPool && fallbackPool !== this.pool) {
+            console.warn("[DB Failover] Switching active pool due to:", err?.message || err);
+            cachedActiveConnStr = fallbackUrl;
+            cachedActiveAt = Date.now();
+            this.pool = fallbackPool;
+            return this.execute(true);
+          }
         }
       }
       console.error(`[NeonDB:${this.table}:${this.op}]`, err?.message || err);

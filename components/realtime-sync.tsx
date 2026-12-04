@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 
 const WATCHED_TABLES = [
@@ -21,6 +21,10 @@ const WATCHED_TABLES = [
  */
 export function RealtimeSync() {
   const router = useRouter();
+  const pathname = usePathname();
+  const isAdminRoute = pathname?.startsWith("/admin") ?? false;
+  const isAdminRef = useRef(isAdminRoute);
+  isAdminRef.current = isAdminRoute;
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const routerRef = useRef(router);
   const lastSignatureRef = useRef<string | null>(null);
@@ -103,13 +107,23 @@ export function RealtimeSync() {
       channel.subscribe();
     }
 
-    // 2. Initial heartbeat baseline + 5s visible-tab polling + instant tab-focus check
-    checkHeartbeat(true);
-    const intervalId = setInterval(() => checkHeartbeat(false), 5000);
+    // 2. Heartbeat polling only on /admin routes (10s) to conserve DB connections;
+    //    public pages use Supabase Realtime + tab-focus check with 15s cooldown.
+    if (isAdminRef.current) {
+      checkHeartbeat(true);
+    }
+    const intervalId = setInterval(() => {
+      if (isAdminRef.current) {
+        checkHeartbeat(false);
+      }
+    }, 10000);
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === "visible") {
-        checkHeartbeat(true);
+        const now = Date.now();
+        if (isAdminRef.current || now - lastCheckAtRef.current >= 15000) {
+          checkHeartbeat(true);
+        }
       }
     };
 

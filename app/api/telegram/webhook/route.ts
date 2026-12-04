@@ -1476,6 +1476,16 @@ export async function POST(req: Request) {
                   : playData?.version
                   ? `v${String(playData.version).replace(/^v/i, "")}`
                   : "Latest";
+              const filenameCodeMatch = String(pickPayload.extractedFileName || "").match(/(?:^|[\s._-])(\d{4,10})(?=[\s._-]|$)/g);
+              const extractedNumericCode = filenameCodeMatch
+                ? parseInt(filenameCodeMatch[filenameCodeMatch.length - 1].replace(/[^0-9]/g, ""), 10)
+                : 0;
+              const resolvedVersionCode =
+                pickPayload.versionCode && pickPayload.versionCode > 1
+                  ? pickPayload.versionCode
+                  : extractedNumericCode > 1
+                  ? extractedNumericCode
+                  : 1;
 
               const createdApp = await createApplication({
                 name: `${title} MOD APK (Premium Unlocked)`,
@@ -1506,7 +1516,7 @@ export async function POST(req: Request) {
                 ],
                 version: {
                   version_name: verName,
-                  version_code: pickPayload.versionCode > 0 ? pickPayload.versionCode : 1,
+                  version_code: resolvedVersionCode,
                   file_size: pickPayload.extractedSize || "Varies with device",
                   architecture: "Universal (arm64-v8a + armeabi-v7a)",
                   android_requirement: playData?.androidVersion
@@ -3547,8 +3557,9 @@ export async function POST(req: Request) {
                 const baseTitle = (detail?.title || replyAppTitle || pkgName).split(":")[0].split(" - ")[0].trim();
                 const finalTitle = baseTitle.toLowerCase().includes("mod") ? baseTitle : `${baseTitle} MOD APK (Premium Unlocked)`;
                 const cleanSlug = baseTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 75) + "-mod";
-                const verMatch = replyCaption.match(/Version Code:\s*v?\d+\s*\(([^)]+)\)/i);
-                const verStr = verMatch?.[1]?.trim() || (detail?.version && detail.version !== "VARY" ? `v${detail.version}` : "vLatest");
+                const verMatch = replyCaption.match(/Version Code:\s*v?(\d+)\s*\(([^)]+)\)/i);
+                const parsedReplyCode = verMatch?.[1] ? parseInt(verMatch[1], 10) : 1;
+                const verStr = verMatch?.[2]?.trim() || (detail?.version && detail.version !== "VARY" ? `v${detail.version}` : "vLatest");
                 const createdApp = await createApplication({
                   name: finalTitle,
                   slug: cleanSlug,
@@ -3568,7 +3579,7 @@ export async function POST(req: Request) {
                   mod_features: ["Premium Unlocked", "Ad-Free Experience", "Safe & Verified Build"],
                   version: {
                     version_name: verStr.startsWith("v") ? verStr : `v${verStr}`,
-                    version_code: 1,
+                    version_code: parsedReplyCode > 0 ? parsedReplyCode : 1,
                     file_size: detail?.size && detail.size !== "VARY" ? detail.size : "Varies with device",
                     architecture: "arm64-v8a",
                     android_requirement: "Android 7.0+",

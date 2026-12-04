@@ -90,8 +90,8 @@ export function parseApkReleaseInfo(
   let versionName = "v1.0.0";
   let hasFoundVersion = false;
 
-  // Pattern A: Filename has _v1, -v1.0, _v17, .v2.5, or DevUploads underscore _v13_2_2_2 (stopping before _<versionCode>_<pkg>)
-  const fnVMatch = fileName.match(/[-_.]v([0-9]+(?:[._][0-9]+)*)(?=_[0-9]+_[a-zA-Z]|[-_.]|$)/i);
+  // Pattern A: Filename has _v1, -v1.0, _v17, .v2.5, or DevUploads underscore _v13_2_2_2 (stopping before _{versionCode}_<pkg> or _<versionCode>_<pkg>)
+  const fnVMatch = fileName.match(/[-_.]v([0-9]+(?:[._][0-9]+)*)(?=_\{?[0-9]+\}?_[a-zA-Z]|[-_.]|$)/i);
   if (fnVMatch) {
     versionName = `v${fnVMatch[1].replace(/_/g, ".")}`;
     hasFoundVersion = true;
@@ -116,12 +116,19 @@ export function parseApkReleaseInfo(
   }
 
   // 5. Extract Version Code
-  // Check for explicit "code: 170" or "vc: 170" or "versioncode 170"
+  // Priority 1: Curly-brace format from Patcher e.g. {123456}
   let versionCode = 0;
-  const codeRegex = /\b(?:code|vc|versioncode):?\s*([0-9]{1,9})\b/i;
-  const codeMatch = textWithoutSize.match(codeRegex);
-  if (codeMatch) {
-    versionCode = parseInt(codeMatch[1], 10);
+  const braceCodeMatch = combined.match(/\{([0-9]{1,10})\}/);
+  if (braceCodeMatch) {
+    versionCode = parseInt(braceCodeMatch[1], 10);
+  }
+  // Priority 2: Explicit "code: 170" or "vc: 170" or "versioncode 170"
+  if (!versionCode) {
+    const codeRegex = /\b(?:code|vc|versioncode):?\s*([0-9]{1,9})\b/i;
+    const codeMatch = textWithoutSize.match(codeRegex);
+    if (codeMatch) {
+      versionCode = parseInt(codeMatch[1], 10);
+    }
   }
   if (!versionCode) {
     const fnCodeMatch = fileName.match(/_([0-9]{3,10})\.apk$/i) || fileName.match(/_v?[0-9.]+_([0-9]+)\.apk$/i);
@@ -163,7 +170,7 @@ export function extractPackageNameFromFilename(fileName: string): string | null 
   const strippedFileName = fileName
     .replace(/(?:[\s_-]*Patched(?:[\s_-]*byawtmods)?)?\.(?:apk|apks|xapk|zip|rar|7z|exe|dmg|pkg|msi)$/i, "")
     .trim();
-  const pkgAfterCodeMatch = strippedFileName.match(/_[0-9]+_([a-zA-Z][a-zA-Z0-9_.]*)$/i);
+  const pkgAfterCodeMatch = strippedFileName.match(/_\{?[0-9]+\}?_([a-zA-Z][a-zA-Z0-9_.]*)$/i);
   const trailingDotPkgMatch = strippedFileName.match(/_([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)$/i);
   return pkgAfterCodeMatch?.[1] || trailingDotPkgMatch?.[1] || null;
 }

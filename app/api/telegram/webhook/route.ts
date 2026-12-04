@@ -1226,11 +1226,10 @@ export async function POST(req: Request) {
             url: string;
           }> = Array.isArray(batchRow?.setting_value?.items) ? batchRow.setting_value.items : [];
 
-          if (supabaseBatch) {
-            await supabaseBatch.from("site_settings").delete().eq("setting_key", batchKey);
-          }
-
-          if (data === "cloud_batch_clear" || batchItems.length === 0) {
+          if (data === "cloud_batch_clear") {
+            if (supabaseBatch) {
+              await supabaseBatch.from("site_settings").delete().eq("setting_key", batchKey);
+            }
             await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1251,6 +1250,19 @@ export async function POST(req: Request) {
             return NextResponse.json({ ok: true });
           }
 
+          if (batchItems.length === 0) {
+            await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                callback_query_id: cq.id,
+                text: "⚠️ Batch already processed or expired.",
+                show_alert: true,
+              }),
+            }).catch(() => {});
+            return NextResponse.json({ ok: true });
+          }
+
           if (data === "cloud_batch_pub") {
             let posted = 0;
             for (const item of batchItems) {
@@ -1259,6 +1271,9 @@ export async function POST(req: Request) {
                 const res = await broadcastToTelegram({ app, force: true }).catch(() => null);
                 if (res?.success) posted++;
               }
+            }
+            if (supabaseBatch) {
+              await supabaseBatch.from("site_settings").delete().eq("setting_key", batchKey);
             }
             await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
               method: "POST",
@@ -1287,7 +1302,7 @@ export async function POST(req: Request) {
           }
 
           if (data === "cloud_batch_spread") {
-            const { getScheduledPosts, scheduleAppPost } = await import("@/lib/telegram-scheduler");
+            const { getScheduledPosts, scheduleBatchAppPosts } = await import("@/lib/telegram-scheduler");
             const pending = (await getScheduledPosts()).filter((p) => p.status === "pending");
             let cursorMs = pending.reduce((max, p) => {
               const ms = new Date(p.scheduledFor).getTime();
@@ -1295,11 +1310,17 @@ export async function POST(req: Request) {
             }, Date.now());
 
             const lines: string[] = [];
+            const toSchedule: Array<{ appId: string; appName: string; appSlug: string; scheduledFor: string }> = [];
             for (let i = 0; i < batchItems.length; i++) {
               const item = batchItems[i];
               cursorMs += 60 * 60 * 1000;
               const targetDate = new Date(cursorMs);
-              await scheduleAppPost(item.appId, targetDate.toISOString(), adminChatId);
+              toSchedule.push({
+                appId: item.appId,
+                appName: item.appName,
+                appSlug: item.appSlug,
+                scheduledFor: targetDate.toISOString(),
+              });
               const istTime = targetDate.toLocaleString("en-US", {
                 timeZone: "Asia/Kolkata",
                 month: "short",
@@ -1309,6 +1330,11 @@ export async function POST(req: Request) {
                 hour12: true,
               });
               lines.push(`${i + 1}. <b>${escapeHtml(item.appName)}</b> → <code>${istTime} IST</code>`);
+            }
+
+            await scheduleBatchAppPosts(toSchedule, adminChatId);
+            if (supabaseBatch) {
+              await supabaseBatch.from("site_settings").delete().eq("setting_key", batchKey);
             }
 
             await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {

@@ -96,6 +96,34 @@ export async function scheduleAppPost(
 }
 
 /**
+ * Queues multiple applications in a single atomic read/write (fast for 20+ batch forwards).
+ */
+export async function scheduleBatchAppPosts(
+  items: Array<{ appId: string; appName: string; appSlug: string; scheduledFor: string }>,
+  adminChatId: number | string
+): Promise<{ success: boolean; count: number }> {
+  if (!items.length) return { success: true, count: 0 };
+  const posts = await getScheduledPosts();
+  const targetIds = new Set(items.map((i) => i.appId));
+  const filtered = posts.filter((p) => !targetIds.has(p.appId) || p.status !== "pending");
+  const nowIso = new Date().toISOString();
+
+  const newPosts: ScheduledPost[] = items.map((item, idx) => ({
+    id: `sched_${item.appId}_${Date.now()}_${idx}`,
+    appId: item.appId,
+    appName: item.appName,
+    appSlug: item.appSlug,
+    scheduledFor: item.scheduledFor,
+    scheduledBy: adminChatId,
+    createdAt: nowIso,
+    status: "pending",
+  }));
+
+  const ok = await saveScheduledPosts([...newPosts.reverse(), ...filtered]);
+  return { success: ok, count: newPosts.length };
+}
+
+/**
  * Cancels a pending scheduled post
  */
 export async function cancelScheduledPost(appId: string): Promise<boolean> {

@@ -612,7 +612,13 @@ class NeonQueryBuilder {
     let q: any = sb.from(this.table);
     for (const c of this.sbCalls) {
       if (typeof q[c.method] === "function") {
-        q = q[c.method](...c.args);
+        let args = c.args;
+        // PostgREST requires .not(col, "in", "(a,b,c)") string instead of a JS array
+        if (c.method === "not" && args[1] === "in" && Array.isArray(args[2])) {
+          const list = args[2].map((v: any) => `"${String(v).replace(/"/g, '\\"')}"`).join(",");
+          args = [args[0], args[1], `(${list})`];
+        }
+        q = q[c.method](...args);
       }
     }
     return await q;

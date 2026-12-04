@@ -59,10 +59,12 @@ export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
     const limit = typeof body.limit === "number" ? body.limit : undefined;
+    const offset = typeof body.offset === "number" ? body.offset : undefined;
     const notifyTelegram = body.notifyTelegram !== false;
 
     const result = await checkPlayStoreUpdates({
       limit,
+      offset,
       notifyTelegram,
     });
 

@@ -132,6 +132,7 @@ export interface RadarState {
   lastScanAt: string;
   totalChecked: number;
   updatesCount: number;
+  scanCursor?: number;
   updates: Record<string, RadarAppUpdate>; // keyed by appId
 }
 
@@ -368,15 +369,18 @@ export async function sendRadarAlertToAdmin(params: {
  */
 export async function checkPlayStoreUpdates(options?: {
   limit?: number;
+  offset?: number;
   notifyTelegram?: boolean;
 }): Promise<{
   checked: number;
+  totalApps: number;
+  nextOffset: number | null;
   updatesFound: number;
   updates: RadarAppUpdate[];
 }> {
   const supabase = getDbClient();
   if (!supabase) {
-    return { checked: 0, updatesFound: 0, updates: [] };
+    return { checked: 0, totalApps: 0, nextOffset: null, updatesFound: 0, updates: [] };
   }
 
   const settings = await getSiteSettings();
@@ -387,7 +391,7 @@ export async function checkPlayStoreUpdates(options?: {
 
   const shouldNotify = options?.notifyTelegram !== false && !!botToken && !!adminChatId;
 
-  // 1. Fetch apps with package_name
+  // 1. Fetch apps with package_name in deterministic order
   const { data: apps, error } = await supabase
     .from("applications")
     .select(`
@@ -405,10 +409,11 @@ export async function checkPlayStoreUpdates(options?: {
         created_at
       )
     `)
-    .not("package_name", "is", null);
+    .not("package_name", "is", null)
+    .order("created_at", { ascending: true });
 
   if (error || !apps || apps.length === 0) {
-    return { checked: 0, updatesFound: 0, updates: [] };
+    return { checked: 0, totalApps: 0, nextOffset: null, updatesFound: 0, updates: [] };
   }
 
   const validApps = apps.filter((app: any) => {
@@ -421,12 +426,33 @@ export async function checkPlayStoreUpdates(options?: {
     );
   });
 
-  const scanLimit = options?.limit || validApps.length;
-  const targetApps = validApps.slice(0, scanLimit);
-
   const gplay = await getGPlay();
   const currentState = await getRadarState();
   const currentUpdates = { ...currentState.updates };
+
+  const totalApps = validApps.length;
+  const scanLimit = options?.limit || totalApps;
+
+  let targetApps: any[] = [];
+  let nextOffset: number | null = null;
+  let nextCursor = currentState.scanCursor || 0;
+
+  if (typeof options?.offset === "number") {
+    // Explicit chunked scan (used by manual "Scan Radar" to scan all apps without timing out)
+    const start = Math.max(0, options.offset);
+    targetApps = validApps.slice(start, start + scanLimit);
+    nextOffset = start + targetApps.length < totalApps ? start + targetApps.length : null;
+  } else if (options?.limit && options.limit < totalApps) {
+    // Auto-scan rotation: advance scanCursor across all apps so every app is scanned over time
+    const start = (currentState.scanCursor || 0) % totalApps;
+    targetApps = validApps.slice(start, start + scanLimit);
+    if (targetApps.length < scanLimit && totalApps > targetApps.length) {
+      targetApps = targetApps.concat(validApps.slice(0, scanLimit - targetApps.length));
+    }
+    nextCursor = (start + targetApps.length) % totalApps;
+  } else {
+    targetApps = validApps;
+  }
 
   // Fetch active workflow status so apps already being modded are respected
   const { data: engineDoc } = await supabase
@@ -553,6 +579,7 @@ export async function checkPlayStoreUpdates(options?: {
         lastScanAt: new Date().toISOString(),
         totalChecked: Math.min(i + batch.length, targetApps.length),
         updatesCount: Object.keys(currentUpdates).length,
+        scanCursor: nextCursor,
         updates: currentUpdates,
       }).catch(() => {});
     }
@@ -567,6 +594,7 @@ export async function checkPlayStoreUpdates(options?: {
     lastScanAt: new Date().toISOString(),
     totalChecked: targetApps.length,
     updatesCount: Object.keys(currentUpdates).length,
+    scanCursor: nextCursor,
     updates: currentUpdates,
   };
 
@@ -574,6 +602,8 @@ export async function checkPlayStoreUpdates(options?: {
 
   return {
     checked: targetApps.length,
+    totalApps,
+    nextOffset,
     updatesFound: detectedUpdates.length,
     updates: detectedUpdates,
   };

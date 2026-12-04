@@ -59,7 +59,7 @@ export function DashboardRadarWidget({
       const res = await fetch("/api/admin/radar/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ notifyTelegram: false, limit: 50 }),
+        body: JSON.stringify({ notifyTelegram: false, limit: 80 }),
       });
       const data = await res.json();
       if (data.success && data.radar) {
@@ -111,30 +111,33 @@ export function DashboardRadarWidget({
 
   const handleScanRadar = async () => {
     setIsScanning(true);
-    toast.info("📡 Scanning Google Play Store for new version releases...");
+    toast.info("📡 Scanning all apps on Google Play Store...");
     try {
-      const res = await fetch("/api/admin/radar/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ notifyTelegram: true, limit: 60 }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        if (data.updatesFound > 0) {
-          toast.success(`🚀 Found ${data.updatesFound} updates! Telegram alerts dispatched.`);
-        } else {
-          toast.success("✅ All applications are up-to-date with Google Play!");
+      let offset: number | null = 0;
+      let totalUpdatesFound = 0;
+      let totalChecked = 0;
+
+      while (offset !== null) {
+        const res: Response = await fetch("/api/admin/radar/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ notifyTelegram: true, limit: 120, offset }),
+        });
+        const data: any = await res.json();
+        if (!data.success) {
+          throw new Error(data.error || "Radar scan failed");
         }
-        if (data.radar) {
-          if (data.radar.updates) {
-            setUpdates(data.radar.updates);
-          }
-          if (data.radar.lastScanAt) {
-            setLastScanAt(data.radar.lastScanAt);
-          }
-        }
+        totalUpdatesFound += data.updatesFound || 0;
+        totalChecked += data.checked || 0;
+        if (data.radar?.updates) setUpdates(data.radar.updates);
+        if (data.radar?.lastScanAt) setLastScanAt(data.radar.lastScanAt);
+        offset = typeof data.nextOffset === "number" ? data.nextOffset : null;
+      }
+
+      if (totalUpdatesFound > 0) {
+        toast.success(`🚀 Scanned ${totalChecked} apps — found ${totalUpdatesFound} updates!`);
       } else {
-        toast.error(data.error || "Radar scan failed");
+        toast.success(`✅ Scanned ${totalChecked} apps — all up-to-date with Google Play!`);
       }
     } catch (err: any) {
       toast.error(err.message || "Failed to scan radar");

@@ -31,8 +31,81 @@ function ensureNeonDnsFallback() {
 
 const poolsByConnStr = new Map<string, Pool>();
 
+let cachedActiveConnStr: string | null = null;
+let cachedActiveAt = 0;
+
+function getSupabaseConnStr(): string {
+  return (process.env.SUPABASE_DATABASE_URL || process.env.SECONDARY_DATABASE_URL || "").trim();
+}
+
+function getNeonConnStr(): string {
+  return (process.env.DATABASE_URL || "").trim();
+}
+
+function isQuotaOrConnError(err: any): boolean {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return (
+    msg.includes("quota") ||
+    msg.includes("exceeded") ||
+    msg.includes("enotfound") ||
+    msg.includes("econnrefused") ||
+    msg.includes("etimedout") ||
+    msg.includes("connection terminated") ||
+    msg.includes("timeout")
+  );
+}
+
+async function resolveActiveConnStr(explicitOverride?: string): Promise<string> {
+  if (explicitOverride) {
+    cachedActiveConnStr = explicitOverride.trim();
+    cachedActiveAt = Date.now();
+    return cachedActiveConnStr;
+  }
+
+  const now = Date.now();
+  if (cachedActiveConnStr && now - cachedActiveAt < 15000) {
+    return cachedActiveConnStr;
+  }
+
+  const supaUrl = getSupabaseConnStr();
+  const neonUrl = getNeonConnStr();
+
+  // Check infra_routing_config (try Supabase first if configured so Neon quota errors never block routing)
+  for (const probeUrl of [supaUrl, neonUrl].filter(Boolean)) {
+    const p = getNeonPool(probeUrl);
+    if (!p) continue;
+    try {
+      const res = await p.query(
+        `SELECT setting_value FROM site_settings WHERE setting_key = 'infra_routing_config' LIMIT 1`
+      );
+      const activeProvider = res.rows[0]?.setting_value?.activeProvider;
+      if (activeProvider === "supabase" && supaUrl) {
+        cachedActiveConnStr = supaUrl;
+        cachedActiveAt = now;
+        return cachedActiveConnStr;
+      }
+      if (activeProvider === "tertiary" && process.env.TERTIARY_DATABASE_URL) {
+        cachedActiveConnStr = process.env.TERTIARY_DATABASE_URL.trim();
+        cachedActiveAt = now;
+        return cachedActiveConnStr;
+      }
+      if (activeProvider === "neon" && neonUrl) {
+        cachedActiveConnStr = neonUrl;
+        cachedActiveAt = now;
+        return cachedActiveConnStr;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  cachedActiveConnStr = neonUrl || supaUrl;
+  cachedActiveAt = now;
+  return cachedActiveConnStr;
+}
+
 export function getNeonPool(connectionStringOverride?: string): Pool | null {
-  const connStr = (connectionStringOverride || process.env.DATABASE_URL || "").trim();
+  const connStr = (connectionStringOverride || getNeonConnStr() || getSupabaseConnStr()).trim();
   if (!connStr) return null;
   let pool = poolsByConnStr.get(connStr);
   if (!pool) {
@@ -149,6 +222,7 @@ function serializeValue(col: string, val: any): any {
 
 class NeonQueryBuilder {
   private pool: Pool;
+  private explicitOverride?: string;
   private table: string;
   private op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
   private selectExpr = "*";
@@ -162,8 +236,9 @@ class NeonQueryBuilder {
   private offsetVal: number | null = null;
   private singleMode: "none" | "single" | "maybeSingle" = "none";
 
-  constructor(pool: Pool, table: string) {
+  constructor(pool: Pool, table: string, explicitOverride?: string) {
     this.pool = pool;
+    this.explicitOverride = explicitOverride;
     this.table = table.replace(/[^a-zA-Z0-9_]/g, "");
   }
 
@@ -410,8 +485,13 @@ class NeonQueryBuilder {
     return { data: rows, error: null, count };
   }
 
-  async execute(): Promise<{ data: any; error: any; count?: number | null }> {
+  async execute(isRetry = false): Promise<{ data: any; error: any; count?: number | null }> {
     try {
+      if (!isRetry) {
+        const activeUrl = await resolveActiveConnStr(this.explicitOverride);
+        const resolvedPool = getNeonPool(activeUrl);
+        if (resolvedPool) this.pool = resolvedPool;
+      }
       if (this.op === "select") {
         const { baseCols, relations } = parseSelectExpr(this.selectExpr);
         const { sql: whereSql, params } = this.buildWhere(1);
@@ -509,6 +589,18 @@ class NeonQueryBuilder {
 
       return { data: null, error: null };
     } catch (err: any) {
+      // Auto-failover to Supabase pool if Neon hits quota or network error
+      const supaUrl = getSupabaseConnStr();
+      if (!isRetry && !this.explicitOverride && supaUrl && isQuotaOrConnError(err)) {
+        const fallbackPool = getNeonPool(supaUrl);
+        if (fallbackPool && fallbackPool !== this.pool) {
+          console.warn("[DB Failover] Switching active pool to Supabase due to:", err?.message || err);
+          cachedActiveConnStr = supaUrl;
+          cachedActiveAt = Date.now();
+          this.pool = fallbackPool;
+          return this.execute(true);
+        }
+      }
       console.error(`[NeonDB:${this.table}:${this.op}]`, err?.message || err);
       return { data: null, error: { message: err?.message || "Database error", code: err?.code } };
     }
@@ -528,26 +620,43 @@ export function createNeonCompatClient(connectionStringOverride?: string) {
 
   return {
     from(table: string) {
-      return new NeonQueryBuilder(pool, table);
+      return new NeonQueryBuilder(pool, table, connectionStringOverride);
     },
     async rpc(fnName: string, params: Record<string, any> = {}) {
-      try {
+      const activeUrl = await resolveActiveConnStr(connectionStringOverride);
+      let activePool = getNeonPool(activeUrl) || pool;
+      const runRpc = async (p: Pool) => {
         const cleanFn = fnName.replace(/[^a-zA-Z0-9_]/g, "");
         if (cleanFn === "admin_save_application") {
-          const res = await pool.query(`SELECT ${quoteIdent(cleanFn)}($1::jsonb) AS result`, [
+          const res = await p.query(`SELECT ${quoteIdent(cleanFn)}($1::jsonb) AS result`, [
             JSON.stringify(params.p_app ?? params),
           ]);
           return { data: res.rows[0]?.result ?? null, error: null };
         }
         const vals = Object.values(params);
         const placeholders = vals.map((_, i) => `$${i + 1}`).join(", ");
-        const res = await pool.query(`SELECT * FROM ${quoteIdent(cleanFn)}(${placeholders})`, vals);
+        const res = await p.query(`SELECT * FROM ${quoteIdent(cleanFn)}(${placeholders})`, vals);
         const first = res.rows[0];
         if (first && cleanFn in first) {
           return { data: first[cleanFn], error: null };
         }
         return { data: res.rows.length === 1 ? first : res.rows, error: null };
+      };
+      try {
+        return await runRpc(activePool);
       } catch (err: any) {
+        const supaUrl = getSupabaseConnStr();
+        if (!connectionStringOverride && supaUrl && isQuotaOrConnError(err)) {
+          const fallbackPool = getNeonPool(supaUrl);
+          if (fallbackPool && fallbackPool !== activePool) {
+            cachedActiveConnStr = supaUrl;
+            cachedActiveAt = Date.now();
+            return await runRpc(fallbackPool).catch((e2: any) => ({
+              data: null,
+              error: { message: e2?.message || "RPC error", code: e2?.code },
+            }));
+          }
+        }
         console.error(`[NeonRPC:${fnName}]`, err?.message || err);
         return { data: null, error: { message: err?.message || "RPC error", code: err?.code } };
       }

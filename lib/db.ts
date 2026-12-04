@@ -55,8 +55,8 @@ export function resetDbClient(connStrOverride?: string) {
 export function getDbClient() {
   if (sharedSupabaseClient) return sharedSupabaseClient;
 
-  // Prefer direct Neon / Postgres connection when DATABASE_URL is configured
-  if (process.env.DATABASE_URL) {
+  // Prefer Postgres pooler (auto-resolves active provider Neon/Supabase from infra_routing_config)
+  if (process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL || process.env.SECONDARY_DATABASE_URL) {
     const neonClient = createNeonCompatClient();
     if (neonClient) {
       sharedSupabaseClient = neonClient;

@@ -15,7 +15,7 @@ import { LatestReleasesSection } from "@/components/homepage/latest-releases-sec
 import { TelegramBanner } from "@/components/homepage/telegram-banner";
 import { SITE_URL, SITE_NAME } from "@/lib/seo";
 
-export const revalidate = 60;
+export const revalidate = 3600;
 
 export default async function HomePage() {
   const [

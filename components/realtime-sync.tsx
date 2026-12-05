@@ -32,6 +32,10 @@ export function RealtimeSync() {
   routerRef.current = router;
 
   useEffect(() => {
+    // Only run Realtime + Heartbeat on /admin routes so public visitors do not
+    // trigger serverless invocations on tab focus or DB updates.
+    if (!isAdminRoute) return;
+
     let active = true;
 
     const triggerRefresh = (table: string, eventType: string) => {
@@ -107,21 +111,16 @@ export function RealtimeSync() {
       channel.subscribe();
     }
 
-    // 2. Heartbeat polling only on /admin routes (10s) to conserve DB connections;
-    //    public pages use Supabase Realtime + tab-focus check with 15s cooldown.
-    if (isAdminRef.current) {
-      checkHeartbeat(true);
-    }
+    // 2. Heartbeat polling on /admin routes (30s) to conserve DB/CPU connections
+    checkHeartbeat(true);
     const intervalId = setInterval(() => {
-      if (isAdminRef.current) {
-        checkHeartbeat(false);
-      }
-    }, 10000);
+      checkHeartbeat(false);
+    }, 30000);
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === "visible") {
         const now = Date.now();
-        if (isAdminRef.current || now - lastCheckAtRef.current >= 15000) {
+        if (now - lastCheckAtRef.current >= 15000) {
           checkHeartbeat(true);
         }
       }
@@ -142,7 +141,7 @@ export function RealtimeSync() {
         supabase.removeChannel(channel);
       }
     };
-  }, []);
+  }, [isAdminRoute]);
 
   return null;
 }

@@ -53,18 +53,25 @@ export async function GET(req: Request) {
       notifyTelegram: true,
     });
 
-    // 5. Auto-sync active DB to healthy standby servers (e.g. Supabase -> Tertiary/Aiven, Prisma)
+    // 5. Auto-sync active DB to healthy standby servers (at most once every 6 hours unless ?sync=1)
     let dbSyncResult: any = null;
     try {
+      const forceSync = searchParams.get("sync") === "1";
       const routing = await getInfraRoutingState();
-      const targets = listConfiguredProviders().filter((p) => p.id !== routing.activeProvider && p.configured);
-      const results: Record<string, any> = {};
-      for (const t of targets) {
-        if (t.id === "tertiary" || t.id === "prisma") {
-          results[t.id] = await syncDatabases(routing.activeProvider, t.id).catch(() => null);
+      const lastSyncMs = routing.lastSyncAt ? new Date(routing.lastSyncAt).getTime() : 0;
+      const syncDue = forceSync || !lastSyncMs || Date.now() - lastSyncMs >= 6 * 60 * 60 * 1000;
+      if (syncDue) {
+        const targets = listConfiguredProviders().filter((p) => p.id !== routing.activeProvider && p.configured);
+        const results: Record<string, any> = {};
+        for (const t of targets) {
+          if (t.id === "tertiary" || t.id === "prisma") {
+            results[t.id] = await syncDatabases(routing.activeProvider, t.id).catch(() => null);
+          }
         }
+        dbSyncResult = Object.keys(results).length > 0 ? results : null;
+      } else {
+        dbSyncResult = { skipped: true, reason: "Synced within last 6 hours" };
       }
-      dbSyncResult = Object.keys(results).length > 0 ? results : null;
     } catch {}
 
     return NextResponse.json({

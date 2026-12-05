@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-export const runtime = "nodejs";
+export const runtime = "edge";
 
 const FALLBACK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <rect width="64" height="64" rx="14" fill="#09090b" stroke="#27272a" stroke-width="2" />
@@ -38,13 +38,12 @@ export async function GET(request: NextRequest) {
     }
 
     const contentType = response.headers.get("content-type") || "image/webp";
-    const arrayBuffer = await response.arrayBuffer();
 
-    return new NextResponse(arrayBuffer, {
+    return new NextResponse(response.body, {
       status: 200,
       headers: {
         "Content-Type": contentType,
-        "Cache-Control": "public, max-age=604800, stale-while-revalidate=86400",
+        "Cache-Control": "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=604800",
       },
     });
   } catch (error) {

@@ -1,8 +1,6 @@
 import { Pool } from "pg";
 
-const connectionString =
-  process.env.DATABASE_URL ||
-  "postgresql://postgres:jwp0MTihsHDJUQb3@db.uzmskxruuvfgokststox.supabase.co:5432/postgres";
+const connectionString = process.env.DATABASE_URL;
 
 // Global pool instance to prevent connection exhaustion in serverless/dev reload
 let pool: Pool;

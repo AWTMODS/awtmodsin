@@ -5,8 +5,8 @@ import { getEnv } from "./env";
 export function getR2Config() {
   const accountId = getEnv("R2_ACCOUNT_ID", "3aa3beaf7fea2a73879df0c02a516526");
   const endpoint = getEnv("R2_ENDPOINT", `https://${accountId}.r2.cloudflarestorage.com`);
-  const accessKeyId = getEnv("R2_ACCESS_KEY_ID", "09f923767decc8bf4d1ca3d96741cfdf");
-  const secretAccessKey = getEnv("R2_SECRET_ACCESS_KEY", "c11f09735f1fdc596d7ec20dd66b187dfdb2a40004618ffdf9beab76091a92fc");
+  const accessKeyId = getEnv("R2_ACCESS_KEY_ID");
+  const secretAccessKey = getEnv("R2_SECRET_ACCESS_KEY");
   const bucket = getEnv("R2_BUCKET_NAME", "awtmods-apks");
   const publicBaseUrl = getEnv("R2_PUBLIC_BASE_URL", `https://pub-${accountId}.r2.dev`);
 

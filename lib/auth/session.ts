@@ -3,7 +3,9 @@ import crypto from "crypto";
 export const SESSION_SECRET =
   process.env.ADMIN_SESSION_SECRET ||
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  "awtmods-strict-3-admin-session-security-token-key-2026-super-secure";
+  // No hardcoded fallback: secrets must never live in source. Without a configured
+  // secret, use a random per-process value so sessions can't be forged.
+  globalThis.crypto.randomUUID();
 
 export interface AdminSessionPayload {
   userId: string;

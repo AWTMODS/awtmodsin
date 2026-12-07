@@ -175,7 +175,7 @@ async function getGPlay() {
  * Ensures state is loaded from Supabase tables or JSON setting document,
  * and automatically synchronizes all detected Play Store updates.
  */
-async function loadState(): Promise<RadarInMemoryState> {
+async function loadState(options?: { skipReconcile?: boolean }): Promise<RadarInMemoryState> {
   const supabase = getDbClient();
   if (!supabase) return inMemoryState;
 
@@ -239,6 +239,10 @@ async function loadState(): Promise<RadarInMemoryState> {
   // Auto-seed initial tracked applications from existing catalog if empty
   if (!hasInitialized || inMemoryState.apps.length === 0) {
     await autoSeedFromCatalog();
+  }
+
+  if (options?.skipReconcile) {
+    return inMemoryState;
   }
 
   // 3. Synchronize all detected updates from playstore_radar_state into radar tracking
@@ -388,9 +392,10 @@ async function loadState(): Promise<RadarInMemoryState> {
         }
       });
 
-      // Synchronize cycle status with app status
+      // Synchronize cycle status with app status (O(N) lookup)
+      const appsById = new Map(inMemoryState.apps.map((a) => [a.id, a]));
       (inMemoryState.cycles || []).forEach((c) => {
-        const matchingApp = inMemoryState.apps.find((a) => a.id === c.radar_app_id);
+        const matchingApp = appsById.get(c.radar_app_id);
         if (matchingApp && c.workflow_status !== matchingApp.workflow_status) {
           c.workflow_status = matchingApp.workflow_status;
           didChange = true;
@@ -1270,7 +1275,7 @@ export async function transitionToModdingStarted(params: {
   priority?: RadarPriority;
 }): Promise<{ success: boolean; error?: string }> {
   const result = await withStateLock(async () => {
-    const state = await loadState();
+    const state = await loadState({ skipReconcile: true });
     const app = await findRadarApp(state, params.appId);
     if (!app) return { success: false as const, error: "Application not found" };
 

@@ -163,7 +163,13 @@ export function DashboardRadarWidget({
         }),
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(`Server error (${res.status}): ${rawText.slice(0, 120)}`);
+      }
       if (!res.ok) throw new Error(data.error || "Failed to start modding");
 
       toast.success(`🚀 Modding started for ${app.appName}! Moved to Modding Pipeline.`);

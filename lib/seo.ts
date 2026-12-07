@@ -7,11 +7,17 @@ import { cleanAppSlug, getAppUrl } from "@/lib/utils";
  * Uses production domain https://www.awtmods.in by default to ensure
  * zero development or staging URL leaks into Google search indexes.
  */
-export const SITE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL &&
-  !process.env.NEXT_PUBLIC_SITE_URL.includes("vercel.app")
-    ? process.env.NEXT_PUBLIC_SITE_URL.replace(/\/$/, "")
-    : "https://www.awtmods.in";
+function resolveSiteUrl(): string {
+  const raw = (process.env.NEXT_PUBLIC_SITE_URL || "").trim().replace(/\/$/, "");
+  if (!raw || raw.includes("vercel.app")) return "https://www.awtmods.in";
+  try {
+    return new URL(raw).toString().replace(/\/$/, "");
+  } catch {
+    return "https://www.awtmods.in";
+  }
+}
+
+export const SITE_URL = resolveSiteUrl();
 
 export const SITE_NAME = "AWTMods";
 

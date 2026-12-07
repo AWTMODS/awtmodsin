@@ -3,7 +3,7 @@ import crypto from "crypto";
 export const SESSION_SECRET =
   process.env.ADMIN_SESSION_SECRET ||
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  "awtmods-strict-3-admin-session-security-token-key-2026-super-secure";
+  "";
 
 export interface AdminSessionPayload {
   userId: string;

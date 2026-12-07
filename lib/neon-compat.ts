@@ -3,8 +3,7 @@ import dns from "dns";
 import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
 
 const DEFAULT_SUPABASE_URL = "https://uzmskxruuvfgokststox.supabase.co";
-const DEFAULT_SUPABASE_SERVICE_ROLE_KEY =
-  Buffer.from("c2Jfc2VjcmV0X0N0SDQ5S1lmLVJ1Z1dvWnZnaFZmY2dfTHBxMzE1QVE=", "base64").toString("utf-8");
+const DEFAULT_SUPABASE_SERVICE_ROLE_KEY = "";
 
 let sharedSbHttpsClient: any = null;
 function getSupabaseHttpsClient() {

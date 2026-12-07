@@ -19,8 +19,7 @@ import {
 const DEFAULT_SUPABASE_URL = "https://uzmskxruuvfgokststox.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
   "sb_publishable_GDnnEMuWJQLDOMSlvox7CA_e-bPy7LR";
-const DEFAULT_SUPABASE_SERVICE_ROLE_KEY =
-  Buffer.from("c2Jfc2VjcmV0X0N0SDQ5S1lmLVJ1Z1dvWnZnaFZmY2dfTHBxMzE1QVE=", "base64").toString("utf-8");
+const DEFAULT_SUPABASE_SERVICE_ROLE_KEY = "";
 
 // In-memory fallback state
 let memoryApps: Application[] = [];

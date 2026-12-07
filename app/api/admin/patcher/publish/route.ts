@@ -3,6 +3,9 @@ import { getDbClient, getApplicationById, invalidateDbCache } from "@/lib/db";
 import { broadcastToTelegram } from "@/lib/telegram-broadcast";
 import { getRadarTrackedApps, transitionToModReleased } from "@/lib/radar-engine";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
 // Called when Admin approves and publishes a staged release
 export async function POST(req: Request) {
   try {

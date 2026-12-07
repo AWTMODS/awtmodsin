@@ -1,6 +1,16 @@
 import { NextResponse } from "next/server";
 import { getDbClient, invalidateDbCache } from "@/lib/db";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+  ]);
+}
+
 // Endpoint called by Android Patcher when an APK is patched
 // Holds the new release as "draft" in the Admin Panel queue
 export async function POST(req: Request) {
@@ -39,7 +49,7 @@ export async function POST(req: Request) {
       try {
         const mod = await import("google-play-scraper");
         const gplay = (mod as any).default || mod;
-        const playData = await gplay.app({ appId: packageName });
+        const playData: any = await withTimeout(gplay.app({ appId: packageName }), 4000, null);
         if (playData?.icon) resolvedIcon = playData.icon;
         if (playData?.headerImage) resolvedBanner = playData.headerImage;
         if (playData?.title) resolvedTitle = playData.title;
@@ -297,13 +307,19 @@ export async function POST(req: Request) {
 
     invalidateDbCache();
 
-    // 4. Feature 4: Play Store Radar Matcher
+    // 4. Feature 4: Play Store Radar Matcher (fast direct query, 3s cap)
     let radarMatchText = "📡 <b>Radar:</b> No pending Play Store alert.";
     try {
-      const { getRadarTrackedApps } = await import("@/lib/radar-engine");
-      const radarApps = await getRadarTrackedApps();
-      const matchedRadar = radarApps.find(
-        (ra) => (ra.package_name || "").toLowerCase() === packageName && ra.workflow_status !== "MOD_RELEASED"
+      const { data: matchedRadar } = await withTimeout(
+        supabase
+          .from("radar_tracked_apps")
+          .select("package_name, workflow_status, current_play_store_version")
+          .ilike("package_name", packageName)
+          .neq("workflow_status", "MOD_RELEASED")
+          .limit(1)
+          .maybeSingle(),
+        3000,
+        { data: null } as any
       );
       if (matchedRadar) {
         radarMatchText = `📡 <b>Radar Match:</b> Play Store detected <code>v${matchedRadar.current_play_store_version || "New"}</code> (Active) ➔ <i>Will auto-archive on publish!</i>`;
@@ -312,26 +328,30 @@ export async function POST(req: Request) {
       console.warn("Radar check note (non-fatal):", rErr);
     }
 
-    // 5. Feature 1: Instant Telegram DM Alert with App Logo to Admin
+    // 5. Feature 1: Instant Telegram DM Alert with App Logo to Admin (5s cap)
     try {
       const { sendPatcherStagedAlertToAdmin } = await import("@/lib/telegram-broadcast");
-      await sendPatcherStagedAlertToAdmin({
-        app: {
-          id: appId,
-          name: existingApp?.name || appName,
-          package_name: packageName,
-          icon_url: appIconUrl,
-          banner_url: appBannerUrl,
-          slug: appSlug,
-        },
-        versionId: verId,
-        versionCode: versionCode,
-        versionName: versionName,
-        fileSize: fileSize,
-        releaseNotes: releaseNotes,
-        downloadUrl: updateUrl,
-        radarMatchText,
-      });
+      await withTimeout(
+        sendPatcherStagedAlertToAdmin({
+          app: {
+            id: appId,
+            name: existingApp?.name || appName,
+            package_name: packageName,
+            icon_url: appIconUrl,
+            banner_url: appBannerUrl,
+            slug: appSlug,
+          },
+          versionId: verId,
+          versionCode: versionCode,
+          versionName: versionName,
+          fileSize: fileSize,
+          releaseNotes: releaseNotes,
+          downloadUrl: updateUrl,
+          radarMatchText,
+        }),
+        5000,
+        undefined
+      );
     } catch (tgErr) {
       console.warn("Telegram alert error (non-fatal):", tgErr);
     }

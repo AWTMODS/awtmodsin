@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Clock, Send, Trash2, RefreshCw, CheckCircle2, Calendar, ExternalLink, Pencil, Check, X, Edit, History, ChevronDown, ChevronUp } from "lucide-react";
+import { Clock, Send, Trash2, RefreshCw, CheckCircle2, Calendar, ExternalLink, Pencil, Check, X, Edit, History, ChevronDown, ChevronUp, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import type { ScheduledPost } from "@/lib/telegram-scheduler";
@@ -22,6 +22,7 @@ export function DashboardScheduledPostsWidget({
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [gapMinutes, setGapMinutes] = useState<number>(60);
   const [reschedulingAll, setReschedulingAll] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
 
   useEffect(() => {
     setPosts(initialPosts);
@@ -101,8 +102,14 @@ export function DashboardScheduledPostsWidget({
   };
 
   const pendingPosts = posts.filter((p) => p.status === "pending");
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const matchesQuery = (p: ScheduledPost) =>
+    !normalizedQuery ||
+    (p.appName || "").toLowerCase().includes(normalizedQuery) ||
+    (p.appSlug || "").toLowerCase().includes(normalizedQuery);
+  const filteredPendingPosts = pendingPosts.filter(matchesQuery);
   const pastHistory = posts
-    .filter((p) => p.status === "published" || p.status === "cancelled")
+    .filter((p) => (p.status === "published" || p.status === "cancelled") && matchesQuery(p))
     .sort((a, b) => new Date(b.scheduledFor).getTime() - new Date(a.scheduledFor).getTime());
   const recentCompleted = pastHistory.filter((p) => p.status === "published").slice(0, 3);
 
@@ -232,6 +239,27 @@ export function DashboardScheduledPostsWidget({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div className="relative flex items-center rounded-xl border border-border bg-background/70 px-2.5 py-1.5">
+            <Search className="h-3.5 w-3.5 text-muted-foreground mr-1.5 shrink-0" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search scheduled posts..."
+              className="w-36 sm:w-44 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none pr-4"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2 text-muted-foreground hover:text-foreground"
+                title="Clear search"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
           <div className="flex items-center gap-1.5 rounded-xl border border-border bg-background/70 px-2.5 py-1">
             <span className="text-[11px] font-semibold text-muted-foreground whitespace-nowrap">
               Gap (min):
@@ -270,9 +298,9 @@ export function DashboardScheduledPostsWidget({
       </div>
 
       {/* Pending Queue */}
-      {pendingPosts.length > 0 ? (
+      {filteredPendingPosts.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {pendingPosts.map((post) => (
+          {filteredPendingPosts.map((post) => (
             <div
               key={post.id}
               className="p-3.5 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.04] flex flex-col justify-between gap-3"

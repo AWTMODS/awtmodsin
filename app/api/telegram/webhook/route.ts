@@ -1218,27 +1218,54 @@ export async function POST(req: Request) {
         if (data === "cloud_batch_pub" || data === "cloud_batch_spread" || data === "cloud_batch_clear") {
           const supabaseBatch = getDbClient();
           const batchKey = `cloud_batch_${adminChatId}`;
-          const { data: batchRow } = supabaseBatch
-            ? await supabaseBatch
-                .from("site_settings")
-                .select("setting_value")
-                .eq("setting_key", batchKey)
-                .maybeSingle()
-            : { data: null };
+          const batchItemPrefix = `cloud_batch_item_${adminChatId}_`;
+          const [{ data: itemRows }, { data: batchRow }] = supabaseBatch
+            ? await Promise.all([
+                supabaseBatch
+                  .from("site_settings")
+                  .select("setting_key, setting_value")
+                  .ilike("setting_key", `${batchItemPrefix}%`),
+                supabaseBatch
+                  .from("site_settings")
+                  .select("setting_value")
+                  .eq("setting_key", batchKey)
+                  .maybeSingle(),
+              ])
+            : [{ data: [] }, { data: null }];
 
-          const batchItems: Array<{
+          type BatchItem = {
             appId: string;
             appName: string;
             appSlug: string;
             version: string;
             size: string;
             url: string;
-          }> = Array.isArray(batchRow?.setting_value?.items) ? batchRow.setting_value.items : [];
+            updatedAt?: number;
+          };
+
+          const perItemList: BatchItem[] = Array.isArray(itemRows)
+            ? itemRows
+                .map((r: any) => r?.setting_value)
+                .filter((v: any) => v && v.appId)
+                .sort((a: any, b: any) => (a.updatedAt || 0) - (b.updatedAt || 0))
+            : [];
+
+          const legacyList: BatchItem[] = Array.isArray(batchRow?.setting_value?.items)
+            ? batchRow.setting_value.items
+            : [];
+
+          const batchItems: BatchItem[] = perItemList.length > 0 ? perItemList : legacyList;
+
+          const clearBatchStorage = async () => {
+            if (!supabaseBatch) return;
+            await Promise.all([
+              supabaseBatch.from("site_settings").delete().eq("setting_key", batchKey),
+              supabaseBatch.from("site_settings").delete().ilike("setting_key", `${batchItemPrefix}%`),
+            ]);
+          };
 
           if (data === "cloud_batch_clear") {
-            if (supabaseBatch) {
-              await supabaseBatch.from("site_settings").delete().eq("setting_key", batchKey);
-            }
+            await clearBatchStorage();
             await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1281,9 +1308,7 @@ export async function POST(req: Request) {
                 if (res?.success) posted++;
               }
             }
-            if (supabaseBatch) {
-              await supabaseBatch.from("site_settings").delete().eq("setting_key", batchKey);
-            }
+            await clearBatchStorage();
             await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1293,6 +1318,12 @@ export async function POST(req: Request) {
               }),
             }).catch(() => {});
             if (cq.message?.message_id) {
+              const pubPreview = batchItems
+                .slice(0, 30)
+                .map((it, idx) => `${idx + 1}. <b>${escapeHtml(it.appName)}</b> (${escapeHtml(it.version)})`);
+              if (batchItems.length > 30) {
+                pubPreview.push(`<i>...and ${batchItems.length - 30} more app(s)</i>`);
+              }
               await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -1302,7 +1333,7 @@ export async function POST(req: Request) {
                   text:
                     `🎉 <b>Batch Broadcast Complete!</b>\n\n` +
                     `📢 <b>Posted:</b> ${posted}/${batchItems.length} app(s) to ${settings.telegramChannelId || "@awtmods"}\n` +
-                    batchItems.map((it, idx) => `${idx + 1}. <b>${escapeHtml(it.appName)}</b> (${escapeHtml(it.version)})`).join("\n"),
+                    pubPreview.join("\n"),
                   parse_mode: "HTML",
                 }),
               }).catch(() => {});
@@ -1343,20 +1374,23 @@ export async function POST(req: Request) {
             }
 
             await scheduleBatchAppPosts(toSchedule, adminChatId);
-            if (supabaseBatch) {
-              await supabaseBatch.from("site_settings").delete().eq("setting_key", batchKey);
-            }
+            await clearBatchStorage();
 
+            const gapMinutesDisplay = settings.telegramScheduleGapMinutes ?? 60;
             await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 callback_query_id: cq.id,
-                text: `📅 Auto-Spread scheduled ${batchItems.length} posts (+1h apart)!`,
+                text: `📅 Auto-Spread scheduled ${batchItems.length} posts (+${gapMinutesDisplay}m apart)!`,
               }),
             }).catch(() => {});
 
             if (cq.message?.message_id) {
+              const previewLines = lines.slice(0, 30);
+              if (lines.length > 30) {
+                previewLines.push(`<i>...and ${lines.length - 30} more queued in /queue</i>`);
+              }
               await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -1364,8 +1398,8 @@ export async function POST(req: Request) {
                   chat_id: adminChatId,
                   message_id: cq.message.message_id,
                   text:
-                    `📅 <b>Batch Auto-Spread Queued!</b>\n\n` +
-                    lines.join("\n") +
+                    `📅 <b>Batch Auto-Spread Queued (${batchItems.length} Apps)!</b>\n\n` +
+                    previewLines.join("\n") +
                     `\n\n<i>Use /queue anytime to manage or post early.</i>`,
                   parse_mode: "HTML",
                 }),
@@ -3296,21 +3330,11 @@ export async function POST(req: Request) {
             const liveAppUrl = `${siteUrl}/apps/${cleanAppSlug(matchedApp.slug)}.html`;
             const finalVer = versionUpdates.version_name || verData.version_name || "Latest";
 
-            // Batch Cloud Channel Forward Sync: aggregate forwards within 10 mins into 1 live summary card
+            // Batch Cloud Channel Forward Sync: store each app atomically so parallel webhooks never overwrite each other
             const batchKey = `cloud_batch_${adminChatId}`;
-            const { data: existingBatchRow } = await supabaseCloud
-              .from("site_settings")
-              .select("setting_value")
-              .eq("setting_key", batchKey)
-              .maybeSingle();
-
-            const prevBatch = existingBatchRow?.setting_value;
-            const isRecentBatch =
-              prevBatch &&
-              prevBatch.updatedAt &&
-              Date.now() - new Date(prevBatch.updatedAt).getTime() < 10 * 60 * 1000 &&
-              Array.isArray(prevBatch.items) &&
-              prevBatch.messageId;
+            const batchItemPrefix = `cloud_batch_item_${adminChatId}_`;
+            const itemKey = `${batchItemPrefix}${matchedApp.id}`;
+            const nowMs = Date.now();
 
             const newItem = {
               appId: matchedApp.id,
@@ -3319,14 +3343,44 @@ export async function POST(req: Request) {
               version: finalVer,
               size: extractedSize || "Latest",
               url: extractedUrl,
+              updatedAt: nowMs,
             };
 
-            const batchItems = isRecentBatch
-              ? [
-                  ...prevBatch.items.filter((it: any) => it.appId !== matchedApp.id),
-                  newItem,
-                ]
-              : [newItem];
+            // Atomic per-app upsert (zero race condition when 50-100 forwards arrive simultaneously)
+            await supabaseCloud.from("site_settings").upsert(
+              {
+                setting_key: itemKey,
+                setting_value: newItem,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "setting_key" }
+            );
+
+            const [{ data: existingBatchRow }, { data: allItemRows }] = await Promise.all([
+              supabaseCloud
+                .from("site_settings")
+                .select("setting_value")
+                .eq("setting_key", batchKey)
+                .maybeSingle(),
+              supabaseCloud
+                .from("site_settings")
+                .select("setting_key, setting_value")
+                .ilike("setting_key", `${batchItemPrefix}%`),
+            ]);
+
+            const prevBatch = existingBatchRow?.setting_value;
+            const isRecentBatch =
+              prevBatch &&
+              prevBatch.updatedAt &&
+              nowMs - new Date(prevBatch.updatedAt).getTime() < 10 * 60 * 1000 &&
+              prevBatch.messageId;
+
+            const freshItems = (Array.isArray(allItemRows) ? allItemRows : [])
+              .map((r: any) => r?.setting_value)
+              .filter((v: any) => v && v.appId && (!v.updatedAt || nowMs - Number(v.updatedAt) < 10 * 60 * 1000))
+              .sort((a: any, b: any) => (a.updatedAt || 0) - (b.updatedAt || 0));
+
+            const batchItems = freshItems.length > 0 ? freshItems : [newItem];
 
             let summaryText = "";
             let summaryMarkup: any;
@@ -3352,12 +3406,16 @@ export async function POST(req: Request) {
                 ],
               };
             } else {
+              const displayStart = Math.max(0, batchItems.length - 30);
+              const displayedItems = batchItems.slice(displayStart);
+              const prefixNote = displayStart > 0 ? `<i>...showing latest 30 of ${batchItems.length} apps...</i>\n` : "";
               summaryText =
                 `☁️ <b>BATCH CLOUD CHANNEL SYNC (${batchItems.length} Apps Updated)</b>\n\n` +
-                batchItems
+                prefixNote +
+                displayedItems
                   .map(
                     (it: any, idx: number) =>
-                      `${idx + 1}. <b>${escapeHtml(it.appName)}</b> (<code>${escapeHtml(it.version)}</code> • ${escapeHtml(it.size)})`
+                      `${displayStart + idx + 1}. <b>${escapeHtml(it.appName)}</b> (<code>${escapeHtml(it.version)}</code> • ${escapeHtml(it.size)})`
                   )
                   .join("\n") +
                 `\n\n<i>All websites &amp; mirrors updated live! Choose how to publish to ${escapeHtml(settings.telegramChannelId || "@awtmods")}:</i>`;
@@ -3367,7 +3425,7 @@ export async function POST(req: Request) {
                     { text: `🚀 Broadcast All (${batchItems.length})`, callback_data: "cloud_batch_pub" },
                   ],
                   [
-                    { text: "📅 Auto-Spread All (+1h Each)", callback_data: "cloud_batch_spread" },
+                    { text: `📅 Auto-Spread All (${batchItems.length})`, callback_data: "cloud_batch_spread" },
                   ],
                   [
                     { text: "✅ Done / Clear", callback_data: "cloud_batch_clear" },
@@ -3416,7 +3474,6 @@ export async function POST(req: Request) {
                 setting_value: {
                   messageId: savedMessageId,
                   updatedAt: new Date().toISOString(),
-                  items: batchItems,
                 },
                 updated_at: new Date().toISOString(),
               },

@@ -1261,6 +1261,7 @@ export async function POST(req: Request) {
             await Promise.all([
               supabaseBatch.from("site_settings").delete().eq("setting_key", batchKey),
               supabaseBatch.from("site_settings").delete().ilike("setting_key", `${batchItemPrefix}%`),
+              supabaseBatch.from("site_settings").delete().ilike("setting_key", `cloud_batch_unmatched_${adminChatId}_%`),
             ]);
           };
 
@@ -1585,6 +1586,28 @@ export async function POST(req: Request) {
 
               purgeAppCaches(createdApp.slug);
               await autoCompleteMatchingRequests(createdApp.name, createdApp.package_name, createdApp.slug).catch(() => {});
+
+              // Record newly created post in active Cloud Batch so it's counted under "New Posts Created" and queued in Auto-Spread
+              if (supabasePick) {
+                const nowMs = Date.now();
+                await supabasePick.from("site_settings").upsert(
+                  {
+                    setting_key: `cloud_batch_item_${adminChatId}_${createdApp.id}`,
+                    setting_value: {
+                      appId: createdApp.id,
+                      appName: createdApp.name,
+                      appSlug: createdApp.slug,
+                      version: verName,
+                      size: pickPayload.extractedSize || "Latest",
+                      url: pickPayload.extractedUrl,
+                      isNewPost: true,
+                      updatedAt: nowMs,
+                    },
+                    updated_at: new Date().toISOString(),
+                  },
+                  { onConflict: "setting_key" }
+                );
+              }
 
               await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
                 method: "POST",
@@ -3333,6 +3356,7 @@ export async function POST(req: Request) {
             // Batch Cloud Channel Forward Sync: store each app atomically so parallel webhooks never overwrite each other
             const batchKey = `cloud_batch_${adminChatId}`;
             const batchItemPrefix = `cloud_batch_item_${adminChatId}_`;
+            const unmatchedPrefix = `cloud_batch_unmatched_${adminChatId}_`;
             const itemKey = `${batchItemPrefix}${matchedApp.id}`;
             const nowMs = Date.now();
 
@@ -3343,6 +3367,7 @@ export async function POST(req: Request) {
               version: finalVer,
               size: extractedSize || "Latest",
               url: extractedUrl,
+              isNewPost: false,
               updatedAt: nowMs,
             };
 
@@ -3356,7 +3381,7 @@ export async function POST(req: Request) {
               { onConflict: "setting_key" }
             );
 
-            const [{ data: existingBatchRow }, { data: allItemRows }] = await Promise.all([
+            const [{ data: existingBatchRow }, { data: allItemRows }, { data: unmatchedRows }] = await Promise.all([
               supabaseCloud
                 .from("site_settings")
                 .select("setting_value")
@@ -3366,6 +3391,10 @@ export async function POST(req: Request) {
                 .from("site_settings")
                 .select("setting_key, setting_value")
                 .ilike("setting_key", `${batchItemPrefix}%`),
+              supabaseCloud
+                .from("site_settings")
+                .select("setting_key, setting_value")
+                .ilike("setting_key", `${unmatchedPrefix}%`),
             ]);
 
             const prevBatch = existingBatchRow?.setting_value;
@@ -3380,18 +3409,32 @@ export async function POST(req: Request) {
               .filter((v: any) => v && v.appId && (!v.updatedAt || nowMs - Number(v.updatedAt) < 10 * 60 * 1000))
               .sort((a: any, b: any) => (a.updatedAt || 0) - (b.updatedAt || 0));
 
+            const freshUnmatchedCount = (Array.isArray(unmatchedRows) ? unmatchedRows : []).filter(
+              (r: any) => r?.setting_value?.updatedAt && nowMs - Number(r.setting_value.updatedAt) < 10 * 60 * 1000
+            ).length;
+
             const batchItems = freshItems.length > 0 ? freshItems : [newItem];
+            const totalProcessed = batchItems.length + freshUnmatchedCount;
+            const newPostCount = batchItems.filter((it: any) => Boolean(it.isNewPost)).length;
+            const updatedCount = batchItems.length - newPostCount;
+
+            const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            const spinner = spinnerFrames[totalProcessed % spinnerFrames.length];
+            const barSlots = 10;
+            const filledSlots = ((totalProcessed - 1) % barSlots) + 1;
+            const animBar = "▓".repeat(filledSlots) + "░".repeat(barSlots - filledSlots);
 
             let summaryText = "";
             let summaryMarkup: any;
 
-            if (batchItems.length === 1) {
+            if (batchItems.length === 1 && freshUnmatchedCount === 0) {
               summaryText =
                 `☁️ <b>CLOUD CHANNEL LINK SYNCED LIVE!</b>\n\n` +
                 `📱 <b>App:</b> <b>${escapeHtml(matchedApp.name)}</b> (${escapeHtml(finalVer)})\n` +
                 `📁 <b>File:</b> <code>${escapeHtml(extractedFileName)}</code>\n` +
                 `📦 <b>Size:</b> <code>${escapeHtml(extractedSize)}</code>\n` +
-                `🔗 <b>Link:</b> <code>${escapeHtml(extractedUrl)}</code>\n\n` +
+                `🔗 <b>Link:</b> <code>${escapeHtml(extractedUrl)}</code>\n` +
+                `🆕 <b>New Post Created:</b> No (Updated Existing)\n\n` +
                 `<i>Website mirror &amp; version updated automatically!</i>`;
               summaryMarkup = {
                 inline_keyboard: [
@@ -3410,12 +3453,17 @@ export async function POST(req: Request) {
               const displayedItems = batchItems.slice(displayStart);
               const prefixNote = displayStart > 0 ? `<i>...showing latest 30 of ${batchItems.length} apps...</i>\n` : "";
               summaryText =
-                `☁️ <b>BATCH CLOUD CHANNEL SYNC (${batchItems.length} Apps Updated)</b>\n\n` +
+                `${spinner} <b>BATCH CLOUD SYNC • ${totalProcessed} Link${totalProcessed === 1 ? "" : "s"} Processed</b>\n` +
+                `<code>[${animBar}]</code> ⚡ <i>Live Syncing...</i>\n\n` +
+                `🔄 <b>Updated Existing:</b> <code>${updatedCount}</code>\n` +
+                `🆕 <b>New Posts Created:</b> <code>${newPostCount}</code>${newPostCount === 0 ? " (None)" : ""}\n` +
+                (freshUnmatchedCount > 0 ? `⚠️ <b>Unmatched / Needs Pick:</b> <code>${freshUnmatchedCount}</code>\n` : "") +
+                `\n` +
                 prefixNote +
                 displayedItems
                   .map(
                     (it: any, idx: number) =>
-                      `${displayStart + idx + 1}. <b>${escapeHtml(it.appName)}</b> (<code>${escapeHtml(it.version)}</code> • ${escapeHtml(it.size)})`
+                      `${displayStart + idx + 1}. ${it.isNewPost ? "🆕" : "🔄"} <b>${escapeHtml(it.appName)}</b> (<code>${escapeHtml(it.version)}</code> • ${escapeHtml(it.size)})`
                   )
                   .join("\n") +
                 `\n\n<i>All websites &amp; mirrors updated live! Choose how to publish to ${escapeHtml(settings.telegramChannelId || "@awtmods")}:</i>`;
@@ -3492,6 +3540,16 @@ export async function POST(req: Request) {
             : null;
 
           const pickToken = Math.random().toString(36).slice(2, 8);
+          if (supabaseCloud) {
+            await supabaseCloud.from("site_settings").upsert(
+              {
+                setting_key: `cloud_batch_unmatched_${adminChatId}_${pickToken}`,
+                setting_value: { fileName: extractedFileName, updatedAt: Date.now() },
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "setting_key" }
+            );
+          }
           if (supabaseCloud && (topCandidates.length > 0 || detectedPkg)) {
             await supabaseCloud.from("site_settings").upsert(
               {

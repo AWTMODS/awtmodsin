@@ -26,6 +26,7 @@ export async function generateMetadata({ params }: RadarAppDetailPageProps): Pro
 }
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 export const revalidate = 0;
 
 export default async function RadarAppDetailPage({ params }: RadarAppDetailPageProps) {

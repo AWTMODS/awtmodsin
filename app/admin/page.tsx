@@ -27,6 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 export const revalidate = 0;
 export const fetchCache = "force-no-store";
 

@@ -142,35 +142,32 @@ const RADAR_SETTING_KEY = "playstore_radar_state";
  * Retrieves the current Radar status from site_settings
  */
 export async function getRadarState(): Promise<RadarState> {
+  const emptyState: RadarState = { lastScanAt: "", totalChecked: 0, updatesCount: 0, updates: {} };
   const supabase = getDbClient();
   if (!supabase) {
-    return { lastScanAt: "", totalChecked: 0, updatesCount: 0, updates: {} };
+    return emptyState;
   }
 
-  const { data } = await supabase
-    .from("site_settings")
-    .select("setting_value")
-    .eq("setting_key", RADAR_SETTING_KEY)
-    .maybeSingle();
-
-  const state: RadarState = (data?.setting_value as RadarState) || {
-    lastScanAt: "",
-    totalChecked: 0,
-    updatesCount: 0,
-    updates: {},
-  };
-
-  // Cross-reference with radar_engine_full_state so apps already in modding workflow
-  // (MODDING_STARTED, MODDED_COMPLETED, READY_TO_PUBLISH, MOD_RELEASED) are automatically muted and excluded
   try {
-    const { data: engineData } = await supabase
+    const { data: settingsRows } = await supabase
       .from("site_settings")
-      .select("setting_value")
-      .eq("setting_key", "radar_engine_full_state")
-      .maybeSingle();
+      .select("setting_key, setting_value")
+      .in("setting_key", [RADAR_SETTING_KEY, "radar_engine_full_state"]);
 
-    if (engineData?.setting_value?.apps && state.updates) {
-      const apps = (engineData.setting_value.apps || []) as any[];
+    const radarRow = (settingsRows || []).find((r: any) => r.setting_key === RADAR_SETTING_KEY);
+    const engineRow = (settingsRows || []).find((r: any) => r.setting_key === "radar_engine_full_state");
+
+    const state: RadarState = (radarRow?.setting_value as RadarState) || {
+      lastScanAt: "",
+      totalChecked: 0,
+      updatesCount: 0,
+      updates: {},
+    };
+
+    // Cross-reference with radar_engine_full_state so apps already in modding workflow
+    // (MODDING_STARTED, MODDED_COMPLETED, READY_TO_PUBLISH, MOD_RELEASED) are automatically muted and excluded
+    if (engineRow?.setting_value?.apps && state.updates) {
+      const apps = (engineRow.setting_value.apps || []) as any[];
       const statusMap = new Map<string, string>();
       for (const app of apps) {
         if (app.package_name) statusMap.set(app.package_name.toLowerCase(), app.workflow_status);
@@ -179,7 +176,7 @@ export async function getRadarState(): Promise<RadarState> {
         if (rawId) statusMap.set(rawId.toLowerCase(), app.workflow_status);
       }
 
-      for (const [key, update] of Object.entries(state.updates)) {
+      for (const [, update] of Object.entries(state.updates)) {
         if (!update) continue;
         const pkgStatus = update.packageName ? statusMap.get(update.packageName.toLowerCase()) : undefined;
         const idStatus = update.appId ? statusMap.get(update.appId.toLowerCase()) : undefined;
@@ -227,16 +224,17 @@ export async function getRadarState(): Promise<RadarState> {
         }
       }
     }
+
+    // Count unmuted, pending actionable updates
+    state.updatesCount = Object.values(state.updates || {}).filter(
+      (u) => !u.isMuted && (!u.workflowStatus || u.workflowStatus === "UPDATE_DETECTED")
+    ).length;
+
+    return state;
   } catch (err) {
-    console.warn("getRadarState engine sync warning:", err);
+    console.warn("getRadarState error:", err);
+    return emptyState;
   }
-
-  // Count unmuted, pending actionable updates
-  state.updatesCount = Object.values(state.updates || {}).filter(
-    (u) => !u.isMuted && (!u.workflowStatus || u.workflowStatus === "UPDATE_DETECTED")
-  ).length;
-
-  return state;
 }
 
 /**

@@ -1,7 +1,6 @@
 import Link from "next/link";
 import {
-  getApplications,
-  getCategories,
+  getAdminTopApps,
   getReports,
   getSiteStats,
   getAnalyticsChartData,
@@ -36,16 +35,41 @@ export const metadata = {
 };
 
 export default async function AdminDashboardPage() {
-  const [stats, { applications }, categories, reports, chartData, radarState, scheduledPosts] =
-    await Promise.all([
-      getSiteStats(),
-      getApplications({ limit: 10, sortBy: "downloads", status: "all" }),
-      getCategories(),
-      getReports("pending"),
-      getAnalyticsChartData(30),
-      getRadarState(),
-      getScheduledPosts(),
-    ]);
+  const [
+    statsRes,
+    topAppsRes,
+    reportsRes,
+    chartRes,
+    radarRes,
+    scheduledRes,
+  ] = await Promise.allSettled([
+    getSiteStats(),
+    getAdminTopApps(5),
+    getReports("pending"),
+    getAnalyticsChartData(30),
+    getRadarState(),
+    getScheduledPosts(),
+  ]);
+
+  const stats =
+    statsRes.status === "fulfilled"
+      ? statsRes.value
+      : {
+          totalApps: 0,
+          publishedApps: 0,
+          draftApps: 0,
+          totalDownloads: 0,
+          totalCategories: 0,
+          recentUpdates: 0,
+        };
+  const applications = topAppsRes.status === "fulfilled" ? topAppsRes.value : [];
+  const reports = reportsRes.status === "fulfilled" ? reportsRes.value : [];
+  const chartData = chartRes.status === "fulfilled" ? chartRes.value : [];
+  const radarState =
+    radarRes.status === "fulfilled"
+      ? radarRes.value
+      : { lastScanAt: "", totalChecked: 0, updatesCount: 0, updates: {} };
+  const scheduledPosts = scheduledRes.status === "fulfilled" ? scheduledRes.value : [];
 
   const statCards = [
     {
@@ -113,7 +137,7 @@ export default async function AdminDashboardPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <Link href="/admin/apps?status=radar_updates" prefetch={true}>
+          <Link href="/admin/apps?status=radar_updates" prefetch={false}>
             <Button
               size="sm"
               variant="outline"
@@ -131,14 +155,14 @@ export default async function AdminDashboardPage() {
 
           <MorpheImportButton className="px-3.5" />
 
-          <Link href="/admin/apps/new" prefetch={true}>
+          <Link href="/admin/apps/new" prefetch={false}>
             <Button size="sm" className="rounded-xl px-4 gap-1.5 font-semibold">
               <PlusCircle className="h-4 w-4" />
               <span>Add New App</span>
             </Button>
           </Link>
 
-          <Link href="/admin/versions" prefetch={true}>
+          <Link href="/admin/versions" prefetch={false}>
             <Button
               size="sm"
               variant="outline"

@@ -63,6 +63,7 @@ const poolsByConnStr = new Map<string, Pool>();
 let cachedActiveConnStr: string | null = null;
 let cachedActiveAt = 0;
 let cachedActiveProvider: string | null = null;
+let inflightResolvePromise: Promise<string> | null = null;
 
 function getSupabaseConnStr(): string {
   return (process.env.SUPABASE_DATABASE_URL || process.env.SECONDARY_DATABASE_URL || "").trim();
@@ -119,97 +120,114 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
   }
 
   const now = Date.now();
-  if (cachedActiveConnStr !== null && now - cachedActiveAt < 15000) {
+  if (cachedActiveConnStr !== null && now - cachedActiveAt < 60000) {
     return cachedActiveConnStr;
   }
 
-  const supaUrl = getSupabaseConnStr();
-  const tertUrl = getTertiaryConnStr();
-  const prismaUrl = getPrismaConnStr();
-  const neonUrl = getNeonConnStr();
-
-  // 1. Check infra_routing_config via Supabase HTTPS REST first (0 TCP connections used!)
-  const sb = getSupabaseHttpsClient();
-  if (sb) {
-    try {
-      const { data } = await sb
-        .from("site_settings")
-        .select("setting_value")
-        .eq("setting_key", "infra_routing_config")
-        .limit(1)
-        .maybeSingle();
-      const activeProvider = data?.setting_value?.activeProvider;
-      if (activeProvider === "supabase") {
-        cachedActiveProvider = "supabase";
-        cachedActiveConnStr = supaUrl || "__supabase_https__";
-        cachedActiveAt = now;
-        return cachedActiveConnStr;
-      }
-      if (activeProvider === "tertiary" && tertUrl) {
-        cachedActiveProvider = "tertiary";
-        cachedActiveConnStr = tertUrl;
-        cachedActiveAt = now;
-        return cachedActiveConnStr;
-      }
-      if (activeProvider === "prisma" && prismaUrl) {
-        cachedActiveProvider = "prisma";
-        cachedActiveConnStr = prismaUrl;
-        cachedActiveAt = now;
-        return cachedActiveConnStr;
-      }
-      if (activeProvider === "neon" && neonUrl) {
-        cachedActiveProvider = "neon";
-        cachedActiveConnStr = neonUrl;
-        cachedActiveAt = now;
-        return cachedActiveConnStr;
-      }
-    } catch {
-      // Fallback to pg probe
-    }
+  if (inflightResolvePromise) {
+    return inflightResolvePromise;
   }
 
-  // 2. Fallback: probe Postgres pools
-  for (const probeUrl of [tertUrl, prismaUrl, supaUrl, neonUrl].filter(Boolean)) {
-    const p = getNeonPool(probeUrl);
-    if (!p) continue;
+  inflightResolvePromise = (async () => {
     try {
-      const res = await p.query(
-        `SELECT setting_value FROM site_settings WHERE setting_key = 'infra_routing_config' LIMIT 1`
-      );
-      const activeProvider = res.rows[0]?.setting_value?.activeProvider;
-      if (activeProvider === "supabase") {
-        cachedActiveProvider = "supabase";
-        cachedActiveConnStr = supaUrl || "__supabase_https__";
-        cachedActiveAt = now;
-        return cachedActiveConnStr;
-      }
-      if (activeProvider === "tertiary" && tertUrl) {
-        cachedActiveProvider = "tertiary";
-        cachedActiveConnStr = tertUrl;
-        cachedActiveAt = now;
-        return cachedActiveConnStr;
-      }
-      if (activeProvider === "prisma" && prismaUrl) {
-        cachedActiveProvider = "prisma";
-        cachedActiveConnStr = prismaUrl;
-        cachedActiveAt = now;
-        return cachedActiveConnStr;
-      }
-      if (activeProvider === "neon" && neonUrl) {
-        cachedActiveProvider = "neon";
-        cachedActiveConnStr = neonUrl;
-        cachedActiveAt = now;
-        return cachedActiveConnStr;
-      }
-    } catch {
-      continue;
-    }
-  }
+      const supaUrl = getSupabaseConnStr();
+      const tertUrl = getTertiaryConnStr();
+      const prismaUrl = getPrismaConnStr();
+      const neonUrl = getNeonConnStr();
 
-  cachedActiveProvider = sb ? "supabase" : tertUrl ? "tertiary" : prismaUrl ? "prisma" : "neon";
-  cachedActiveConnStr = supaUrl || tertUrl || prismaUrl || neonUrl || "__supabase_https__";
-  cachedActiveAt = now;
-  return cachedActiveConnStr;
+      // 1. Check infra_routing_config via Supabase HTTPS REST first (0 TCP connections used!)
+      const sb = getSupabaseHttpsClient();
+      if (sb) {
+        try {
+          const { data } = await Promise.race([
+            sb
+              .from("site_settings")
+              .select("setting_value")
+              .eq("setting_key", "infra_routing_config")
+              .limit(1)
+              .maybeSingle(),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error("infra_routing_config REST timeout")), 3000)
+            ),
+          ]);
+          const activeProvider = data?.setting_value?.activeProvider;
+          if (activeProvider === "supabase") {
+            cachedActiveProvider = "supabase";
+            cachedActiveConnStr = supaUrl || "__supabase_https__";
+            cachedActiveAt = Date.now();
+            return cachedActiveConnStr;
+          }
+          if (activeProvider === "tertiary" && tertUrl) {
+            cachedActiveProvider = "tertiary";
+            cachedActiveConnStr = tertUrl;
+            cachedActiveAt = Date.now();
+            return cachedActiveConnStr;
+          }
+          if (activeProvider === "prisma" && prismaUrl) {
+            cachedActiveProvider = "prisma";
+            cachedActiveConnStr = prismaUrl;
+            cachedActiveAt = Date.now();
+            return cachedActiveConnStr;
+          }
+          if (activeProvider === "neon" && neonUrl) {
+            cachedActiveProvider = "neon";
+            cachedActiveConnStr = neonUrl;
+            cachedActiveAt = Date.now();
+            return cachedActiveConnStr;
+          }
+        } catch {
+          // Fallback to pg probe
+        }
+      }
+
+      // 2. Fallback: probe Postgres pools
+      for (const probeUrl of [tertUrl, prismaUrl, supaUrl, neonUrl].filter(Boolean)) {
+        const p = getNeonPool(probeUrl);
+        if (!p) continue;
+        try {
+          const res = await p.query(
+            `SELECT setting_value FROM site_settings WHERE setting_key = 'infra_routing_config' LIMIT 1`
+          );
+          const activeProvider = res.rows[0]?.setting_value?.activeProvider;
+          if (activeProvider === "supabase") {
+            cachedActiveProvider = "supabase";
+            cachedActiveConnStr = supaUrl || "__supabase_https__";
+            cachedActiveAt = Date.now();
+            return cachedActiveConnStr;
+          }
+          if (activeProvider === "tertiary" && tertUrl) {
+            cachedActiveProvider = "tertiary";
+            cachedActiveConnStr = tertUrl;
+            cachedActiveAt = Date.now();
+            return cachedActiveConnStr;
+          }
+          if (activeProvider === "prisma" && prismaUrl) {
+            cachedActiveProvider = "prisma";
+            cachedActiveConnStr = prismaUrl;
+            cachedActiveAt = Date.now();
+            return cachedActiveConnStr;
+          }
+          if (activeProvider === "neon" && neonUrl) {
+            cachedActiveProvider = "neon";
+            cachedActiveConnStr = neonUrl;
+            cachedActiveAt = Date.now();
+            return cachedActiveConnStr;
+          }
+        } catch {
+          continue;
+        }
+      }
+
+      cachedActiveProvider = sb ? "supabase" : tertUrl ? "tertiary" : prismaUrl ? "prisma" : "neon";
+      cachedActiveConnStr = supaUrl || tertUrl || prismaUrl || neonUrl || "__supabase_https__";
+      cachedActiveAt = Date.now();
+      return cachedActiveConnStr;
+    } finally {
+      inflightResolvePromise = null;
+    }
+  })();
+
+  return inflightResolvePromise;
 }
 
 export function getNeonPool(connectionStringOverride?: string): Pool | null {
@@ -231,9 +249,9 @@ export function getNeonPool(connectionStringOverride?: string): Pool | null {
     pool = new Pool({
       connectionString: connStr,
       ssl: { rejectUnauthorized: false },
-      max: 3,
+      max: 8,
       idleTimeoutMillis: 15000,
-      connectionTimeoutMillis: 10000,
+      connectionTimeoutMillis: 5000,
     });
     poolsByConnStr.set(connStr, pool);
   }

@@ -34,13 +34,17 @@ let cachedSettings: { data: SiteSettings; timestamp: number } | null = null;
 let cachedStats: { data: any; timestamp: number } | null = null;
 const cachedAppsMap = new Map<string, { data: { applications: Application[]; total: number }; timestamp: number }>();
 const cachedSlugMap = new Map<string, { data: Application | null; timestamp: number }>();
+const cachedChartMap = new Map<number, { data: { date: string; downloads: number }[]; timestamp: number }>();
+let cachedAdminTopApps: { data: Application[]; timestamp: number } | null = null;
 
 export function invalidateDbCache() {
   cachedCategories = null;
   cachedSettings = null;
   cachedStats = null;
+  cachedAdminTopApps = null;
   cachedAppsMap.clear();
   cachedSlugMap.clear();
+  cachedChartMap.clear();
 }
 
 // Persistent singleton Supabase client with HTTP connection pooling
@@ -849,7 +853,56 @@ export async function getSiteStats() {
   return result;
 }
 
+export async function getAdminTopApps(limit: number = 5): Promise<Application[]> {
+  const now = Date.now();
+  if (cachedAdminTopApps && now - cachedAdminTopApps.timestamp < 30000) {
+    return cachedAdminTopApps.data.slice(0, limit);
+  }
+
+  const supabase = getDbClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("applications")
+        .select("id, name, status, icon_url, category:categories(name)")
+        .order("created_at", { ascending: false })
+        .limit(limit);
+
+      if (!error && data) {
+        const counts = await Promise.all(
+          data.map((app: any) =>
+            supabase
+              .from("downloads")
+              .select("id", { count: "exact", head: true })
+              .eq("application_id", app.id)
+              .then((res: any) => res.count || 0)
+              .catch(() => 0)
+          )
+        );
+
+        const apps = data.map((item: any, idx: number) => ({
+          ...item,
+          downloads_count: counts[idx] || 0,
+        })) as Application[];
+
+        cachedAdminTopApps = { data: apps, timestamp: now };
+        return apps;
+      }
+    } catch {
+      // Fallback
+    }
+  }
+
+  return memoryApps.slice(0, limit);
+}
+
 export async function getAnalyticsChartData(days: number = 30) {
+  const nowMs = Date.now();
+  const cached = cachedChartMap.get(days);
+  if (cached && nowMs - cached.timestamp < 60000) {
+    return cached.data;
+  }
+
   const points: { date: string; downloads: number }[] = [];
   const now = new Date();
   const stepDays = days <= 7 ? 1 : days <= 30 ? 4 : 15;
@@ -891,6 +944,7 @@ export async function getAnalyticsChartData(days: number = 30) {
     });
   }
 
+  cachedChartMap.set(days, { data: points, timestamp: nowMs });
   return points;
 }
 

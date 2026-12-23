@@ -79,7 +79,7 @@ function SidebarNavContent({ onClose }: { onClose?: () => void }) {
     return () => {
       isMounted = false;
     };
-  }, [pathname]);
+  }, []);
 
   const handleLogout = async () => {
     try {
@@ -147,7 +147,7 @@ function SidebarNavContent({ onClose }: { onClose?: () => void }) {
               <Link
                 key={item.href}
                 href={item.href}
-                prefetch={true}
+                prefetch={false}
                 onClick={() => {
                   if (onClose) onClose();
                 }}

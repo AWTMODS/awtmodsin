@@ -120,12 +120,11 @@ export async function getApplications(options?: {
 }): Promise<{ applications: Application[]; total: number }> {
   const cacheKey = JSON.stringify(options || {});
   const now = Date.now();
-  // Do not serve cached results for admin queries (status: "all") so admin panel is always real-time live
-  if (options?.status !== "all") {
-    const cached = cachedAppsMap.get(cacheKey);
-    if (cached && now - cached.timestamp < 60000) {
-      return cached.data;
-    }
+  // Cache public queries for 60s and admin queries (status: "all") for 15s (cleared on admin mutations)
+  const ttlMs = options?.status === "all" ? 15000 : 60000;
+  const cached = cachedAppsMap.get(cacheKey);
+  if (cached && now - cached.timestamp < ttlMs) {
+    return cached.data;
   }
 
   const supabase = getDbClient();

@@ -171,6 +171,9 @@ async function getGPlay() {
   return (mod as any).default || mod;
 }
 
+let lastLoadedAt = 0;
+let inflightLoadState: Promise<RadarInMemoryState> | null = null;
+
 /**
  * Ensures state is loaded from Supabase tables or JSON setting document,
  * and automatically synchronizes all detected Play Store updates.
@@ -179,81 +182,92 @@ async function loadState(options?: { skipReconcile?: boolean }): Promise<RadarIn
   const supabase = getDbClient();
   if (!supabase) return inMemoryState;
 
-  try {
-    // 1. Primary: Read from site_settings JSON document (single-source-of-truth)
-    const { data: docData } = await supabase
-      .from("site_settings")
-      .select("setting_value")
-      .eq("setting_key", STORAGE_KEY)
-      .maybeSingle();
-
-    if (docData?.setting_value) {
-      const parsed =
-        typeof docData.setting_value === "string"
-          ? JSON.parse(docData.setting_value)
-          : docData.setting_value;
-      if (parsed && Array.isArray(parsed.apps)) {
-        inMemoryState = {
-          apps: parsed.apps || [],
-          cycles: parsed.cycles || [],
-          remarks: parsed.remarks || [],
-          activities: parsed.activities || [],
-          releases: parsed.releases || [],
-          scannerLogs: parsed.scannerLogs || [],
-        };
-        hasInitialized = true;
-      }
-    }
-
-    // 2. Fallback: Try reading from dedicated Supabase tables if JSON document is empty
-    if (!hasInitialized || inMemoryState.apps.length === 0) {
-      const { data: appsData, error: appsErr } = await supabase
-        .from("radar_tracked_apps")
-        .select("*")
-        .order("created_at", { ascending: false });
-
-      if (!appsErr && appsData && appsData.length > 0) {
-        const [cyclesRes, remarksRes, actsRes, relRes, logsRes] = await Promise.all([
-          supabase.from("radar_modding_cycles").select("*").order("created_at", { ascending: false }),
-          supabase.from("radar_remarks").select("*").order("created_at", { ascending: false }),
-          supabase.from("radar_activity_logs").select("*").order("created_at", { ascending: false }).limit(100),
-          supabase.from("radar_releases").select("*").order("released_at", { ascending: false }),
-          supabase.from("radar_scanner_logs").select("*").order("executed_at", { ascending: false }).limit(50),
-        ]);
-
-        inMemoryState = {
-          apps: appsData,
-          cycles: cyclesRes.data || [],
-          remarks: remarksRes.data || [],
-          activities: actsRes.data || [],
-          releases: relRes.data || [],
-          scannerLogs: logsRes.data || [],
-        };
-        hasInitialized = true;
-      }
-    }
-  } catch (err) {
-    console.warn("loadState read error:", err);
-  }
-
-  // Auto-seed initial tracked applications from existing catalog if empty
-  if (!hasInitialized || inMemoryState.apps.length === 0) {
-    await autoSeedFromCatalog();
-  }
-
-  if (options?.skipReconcile) {
+  const nowMs = Date.now();
+  if (hasInitialized && nowMs - lastLoadedAt < 15000) {
     return inMemoryState;
   }
 
-  // 3. Synchronize all detected updates from playstore_radar_state into radar tracking
-  try {
-    const { data: radarSetting } = await supabase
-      .from("site_settings")
-      .select("setting_value")
-      .eq("setting_key", "playstore_radar_state")
-      .maybeSingle();
+  if (inflightLoadState) {
+    return inflightLoadState;
+  }
 
-    if (radarSetting?.setting_value?.updates) {
+  inflightLoadState = (async () => {
+    let radarSettingValue: any = null;
+    try {
+      // 1. Primary: Read both radar_engine_full_state and playstore_radar_state in one query
+      const { data: settingsRows } = await supabase
+        .from("site_settings")
+        .select("setting_key, setting_value")
+        .in("setting_key", [STORAGE_KEY, "playstore_radar_state"]);
+
+      const docData = (settingsRows || []).find((r: any) => r.setting_key === STORAGE_KEY);
+      const radarRow = (settingsRows || []).find((r: any) => r.setting_key === "playstore_radar_state");
+      radarSettingValue = radarRow?.setting_value ?? null;
+
+      if (docData?.setting_value) {
+        const parsed =
+          typeof docData.setting_value === "string"
+            ? JSON.parse(docData.setting_value)
+            : docData.setting_value;
+        if (parsed && Array.isArray(parsed.apps)) {
+          inMemoryState = {
+            apps: parsed.apps || [],
+            cycles: parsed.cycles || [],
+            remarks: parsed.remarks || [],
+            activities: parsed.activities || [],
+            releases: parsed.releases || [],
+            scannerLogs: parsed.scannerLogs || [],
+          };
+          hasInitialized = true;
+        }
+      }
+
+      // 2. Fallback: Try reading from dedicated Supabase tables if JSON document is empty
+      if (!hasInitialized || inMemoryState.apps.length === 0) {
+        const { data: appsData, error: appsErr } = await supabase
+          .from("radar_tracked_apps")
+          .select("*")
+          .order("created_at", { ascending: false });
+
+        if (!appsErr && appsData && appsData.length > 0) {
+          const [cyclesRes, remarksRes, actsRes, relRes, logsRes] = await Promise.all([
+            supabase.from("radar_modding_cycles").select("*").order("created_at", { ascending: false }),
+            supabase.from("radar_remarks").select("*").order("created_at", { ascending: false }),
+            supabase.from("radar_activity_logs").select("*").order("created_at", { ascending: false }).limit(100),
+            supabase.from("radar_releases").select("*").order("released_at", { ascending: false }),
+            supabase.from("radar_scanner_logs").select("*").order("executed_at", { ascending: false }).limit(50),
+          ]);
+
+          inMemoryState = {
+            apps: appsData,
+            cycles: cyclesRes.data || [],
+            remarks: remarksRes.data || [],
+            activities: actsRes.data || [],
+            releases: relRes.data || [],
+            scannerLogs: logsRes.data || [],
+          };
+          hasInitialized = true;
+        }
+      }
+    } catch (err) {
+      console.warn("loadState read error:", err);
+    }
+
+    // Auto-seed initial tracked applications from existing catalog if empty
+    if (!hasInitialized || inMemoryState.apps.length === 0) {
+      await autoSeedFromCatalog();
+    }
+
+    if (options?.skipReconcile) {
+      lastLoadedAt = Date.now();
+      return inMemoryState;
+    }
+
+    // 3. Synchronize all detected updates from playstore_radar_state into radar tracking
+    try {
+      const radarSetting = radarSettingValue ? { setting_value: radarSettingValue } : null;
+
+      if (radarSetting?.setting_value?.updates) {
       const updatesMap: Record<string, any> = radarSetting.setting_value.updates;
       let didChange = false;
       const now = new Date().toISOString();
@@ -517,7 +531,13 @@ async function loadState(options?: { skipReconcile?: boolean }): Promise<RadarIn
     console.warn("playstore_radar_state sync error:", err);
   }
 
+  lastLoadedAt = Date.now();
   return inMemoryState;
+  })().finally(() => {
+    inflightLoadState = null;
+  });
+
+  return inflightLoadState;
 }
 
 function pickLatestVersionName(versions?: any[] | null): string | null {
@@ -542,6 +562,7 @@ function pickLatestVersionName(versions?: any[] | null): string | null {
  */
 async function persistState(state: RadarInMemoryState) {
   inMemoryState = state;
+  lastLoadedAt = Date.now();
   const supabase = getDbClient();
   if (!supabase) return;
 

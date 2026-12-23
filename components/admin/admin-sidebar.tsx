@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   LayoutDashboard,
   Layers,
@@ -59,6 +59,8 @@ interface AdminSidebarProps {
 
 function SidebarNavContent({ onClose }: { onClose?: () => void }) {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const currentType = searchParams.get("type");
   const router = useRouter();
   const [stats, setStats] = useState<{ active_radar?: number; queue?: number } | null>(null);
 
@@ -135,8 +137,10 @@ function SidebarNavContent({ onClose }: { onClose?: () => void }) {
               item.href === "/admin"
                 ? pathname === "/admin"
                 : item.href === "/admin/apps"
-                ? pathname === "/admin/apps" ||
+                ? (pathname === "/admin/apps" && !currentType) ||
                   (pathname.startsWith("/admin/apps/") && !pathname.startsWith("/admin/apps/new"))
+                : item.href.startsWith("/admin/apps?type=")
+                ? pathname === "/admin/apps" && item.href === `/admin/apps?type=${currentType}`
                 : pathname === item.href || (item.href !== "/admin/radar" && pathname.startsWith(item.href + "/"));
 
             const isSub = (item as any).isSub;
@@ -215,7 +219,9 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
     <>
       {/* Desktop Persistent Sidebar */}
       <aside className="hidden lg:flex w-64 shrink-0 border-r border-border bg-card flex-col justify-between min-h-screen sticky top-0 h-screen overflow-y-auto">
-        <SidebarNavContent />
+        <Suspense fallback={null}>
+          <SidebarNavContent />
+        </Suspense>
       </aside>
 
       {/* Mobile Slide-Over Drawer with Animated Backdrop */}
@@ -226,7 +232,9 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
             onClick={onClose}
           />
           <aside className="fixed inset-y-0 left-0 w-72 max-w-[85vw] bg-card border-r border-border shadow-2xl flex flex-col justify-between z-50 animate-in slide-in-from-left duration-300">
-            <SidebarNavContent onClose={onClose} />
+            <Suspense fallback={null}>
+              <SidebarNavContent onClose={onClose} />
+            </Suspense>
           </aside>
         </div>
       )}

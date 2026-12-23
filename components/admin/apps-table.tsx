@@ -79,6 +79,10 @@ export function AppsTable({
     setTypeFilter(resolvedDefaultType);
   }, [resolvedDefaultType]);
 
+  useEffect(() => {
+    setSelectedStatus(defaultStatus || "");
+  }, [defaultStatus]);
+
   // Sync state whenever initialApps changes from server refresh
   useEffect(() => {
     setApps(initialApps);

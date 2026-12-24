@@ -63,14 +63,14 @@ export function evaluateUpdateUrgency(input: {
     return { isUrgent: true, reason: "Trending App" };
   }
 
-  // 3. Overdue update (> 72 hours sitting in UPDATE_DETECTED)
+  // 3. Overdue update (> 14 days sitting in UPDATE_DETECTED)
   if (
     (!input.workflowStatus || input.workflowStatus === "UPDATE_DETECTED") &&
     input.detectedAt
   ) {
     const detectedMs = new Date(input.detectedAt).getTime();
-    if (!isNaN(detectedMs) && Date.now() - detectedMs > 72 * 60 * 60 * 1000) {
-      return { isUrgent: true, reason: "Pending 3+ Days" };
+    if (!isNaN(detectedMs) && Date.now() - detectedMs > 14 * 24 * 60 * 60 * 1000) {
+      return { isUrgent: true, reason: "Pending 14+ Days" };
     }
   }
 

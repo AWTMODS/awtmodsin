@@ -19,6 +19,7 @@ export interface RadarAppUpdate {
   detectedAt: string;
   isMuted?: boolean;
   isUrgent?: boolean;
+  urgentReason?: string;
   workflowStatus?: string;
 }
 
@@ -351,8 +352,11 @@ export function DashboardRadarWidget({
                             {app.appName}
                           </span>
                           {app.isUrgent && (
-                            <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-black uppercase">
-                              Urgent
+                            <span
+                              className="shrink-0 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-black uppercase"
+                              title={app.urgentReason || "Immediate update required"}
+                            >
+                              {app.urgentReason || "Urgent"}
                             </span>
                           )}
                         </div>

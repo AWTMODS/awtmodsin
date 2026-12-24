@@ -1,4 +1,5 @@
-import { getDbClient, getSiteSettings } from "./db";
+import { getDbClient, getSiteSettings, getAdminAppsList } from "./db";
+import { evaluateUpdateUrgency } from "./radar-urgency";
 import { isNewerVersion, compareVersions, isPlaceholderVersion } from "./version-comparator";
 import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import {
@@ -31,6 +32,7 @@ export interface RadarTrackedApp {
   last_detected_version?: string;
   is_active_tracking: boolean;
   is_urgent?: boolean;
+  urgent_reason?: string;
   workflow_status: RadarWorkflowStatus;
   last_scanned_at: string;
   last_detected_at?: string;
@@ -803,6 +805,23 @@ export async function getRadarTrackedApps(params?: {
     }
   }
 
+  // Lookup featured/trending status from cached admin apps list for automatic urgency detection
+  const featuredById = new Map<string, { isFeatured: boolean; isTrending: boolean }>();
+  const featuredByPkg = new Map<string, { isFeatured: boolean; isTrending: boolean }>();
+  try {
+    const catalogApps = await getAdminAppsList(1000);
+    for (const cApp of catalogApps) {
+      const flags = {
+        isFeatured: Boolean(cApp.is_featured),
+        isTrending: Boolean((cApp as any).is_trending),
+      };
+      if (cApp.id) featuredById.set(String(cApp.id).toLowerCase(), flags);
+      if (cApp.package_name) featuredByPkg.set(String(cApp.package_name).trim().toLowerCase(), flags);
+    }
+  } catch {
+    // Non-fatal
+  }
+
   const enriched = list.map((app) => {
     const current_cycle = state.cycles.find(
       (c) => c.radar_app_id === app.id && c.workflow_status === app.workflow_status
@@ -815,9 +834,26 @@ export async function getRadarTrackedApps(params?: {
       iconById.get(rawId) ||
       (app.package_name ? iconByPkg.get(app.package_name.toLowerCase()) : undefined);
 
+    const flags =
+      featuredById.get(rawId) ||
+      (app.package_name ? featuredByPkg.get(app.package_name.trim().toLowerCase()) : undefined);
+
+    const urgency = evaluateUpdateUrgency({
+      explicitIsUrgent: app.is_urgent,
+      priority: current_cycle?.priority,
+      currentModVersion: app.last_detected_version,
+      playStoreVersion: app.current_play_store_version,
+      isFeatured: flags?.isFeatured,
+      isTrending: flags?.isTrending,
+      workflowStatus: app.workflow_status,
+      detectedAt: app.last_detected_at,
+    });
+
     return {
       ...app,
       icon_url: resolvedIcon,
+      is_urgent: urgency.isUrgent,
+      urgent_reason: urgency.reason,
       current_cycle,
       latest_remarks,
     };

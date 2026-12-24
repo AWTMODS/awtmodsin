@@ -878,7 +878,7 @@ export async function getAdminAppsList(limit: number = 1000): Promise<Applicatio
           const { data, error } = await supabase
             .from("applications")
             .select(
-              "id, name, slug, package_name, developer, category_id, platform, icon_url, is_featured, status, created_at, updated_at, category:categories(id, name, slug), versions:application_versions(id, version_name, version_code, is_latest, created_at)"
+              "id, name, slug, package_name, developer, category_id, platform, icon_url, is_featured, is_trending, status, created_at, updated_at, category:categories(id, name, slug), versions:application_versions(id, version_name, version_code, is_latest, created_at)"
             )
             .order("created_at", { ascending: false })
             .range(0, Math.max(0, lim - 1));

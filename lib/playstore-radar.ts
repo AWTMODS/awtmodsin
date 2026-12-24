@@ -1,6 +1,7 @@
 import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
-import { getDbClient, getSiteSettings, getApplicationById } from "@/lib/db";
+import { getDbClient, getSiteSettings, getApplicationById, getAdminAppsList } from "@/lib/db";
 import { isNewerVersion, compareVersions, isPlaceholderVersion } from "./version-comparator";
+import { evaluateUpdateUrgency } from "./radar-urgency";
 
 // Dynamic import helper for google-play-scraper
 async function getGPlay() {
@@ -126,6 +127,7 @@ export interface RadarAppUpdate {
   lastNotifiedVersion?: string;
   isMuted?: boolean;
   isUrgent?: boolean;
+  urgentReason?: string;
   workflowStatus?: string;
 }
 
@@ -178,9 +180,9 @@ export async function getRadarState(): Promise<RadarState> {
     if (engineRow?.setting_value?.apps && state.updates) {
       const apps = (engineRow.setting_value.apps || []) as any[];
       const statusMap = new Map<string, string>();
-      const urgentMap = new Map<string, boolean>();
+      const urgentMap = new Map<string, boolean | undefined>();
       for (const app of apps) {
-        const isUrg = Boolean(app.is_urgent);
+        const isUrg = typeof app.is_urgent === "boolean" ? app.is_urgent : undefined;
         if (app.package_name) {
           statusMap.set(app.package_name.toLowerCase(), app.workflow_status);
           urgentMap.set(app.package_name.toLowerCase(), isUrg);
@@ -196,6 +198,22 @@ export async function getRadarState(): Promise<RadarState> {
         }
       }
 
+      const featuredById = new Map<string, { isFeatured: boolean; isTrending: boolean }>();
+      const featuredByPkg = new Map<string, { isFeatured: boolean; isTrending: boolean }>();
+      try {
+        const catalogApps = await getAdminAppsList(1000);
+        for (const cApp of catalogApps) {
+          const flags = {
+            isFeatured: Boolean(cApp.is_featured),
+            isTrending: Boolean((cApp as any).is_trending),
+          };
+          if (cApp.id) featuredById.set(String(cApp.id).toLowerCase(), flags);
+          if (cApp.package_name) featuredByPkg.set(String(cApp.package_name).trim().toLowerCase(), flags);
+        }
+      } catch {
+        // Non-fatal
+      }
+
       for (const [, update] of Object.entries(state.updates)) {
         if (!update) continue;
         const pkgKey = update.packageName?.toLowerCase();
@@ -203,7 +221,23 @@ export async function getRadarState(): Promise<RadarState> {
         const pkgStatus = pkgKey ? statusMap.get(pkgKey) : undefined;
         const idStatus = idKey ? statusMap.get(idKey) : undefined;
         const status = pkgStatus || idStatus;
-        update.isUrgent = Boolean((pkgKey && urgentMap.get(pkgKey)) || (idKey && urgentMap.get(idKey)));
+        const explicitUrgent =
+          (pkgKey && urgentMap.get(pkgKey) !== undefined ? urgentMap.get(pkgKey) : undefined) ??
+          (idKey && urgentMap.get(idKey) !== undefined ? urgentMap.get(idKey) : undefined);
+        const flags =
+          (idKey ? featuredById.get(idKey.replace(/^radar-/, "")) : undefined) ||
+          (pkgKey ? featuredByPkg.get(pkgKey) : undefined);
+        const evalUrg = evaluateUpdateUrgency({
+          explicitIsUrgent: explicitUrgent,
+          currentModVersion: update.currentModVersion,
+          playStoreVersion: update.playStoreVersion,
+          isFeatured: flags?.isFeatured,
+          isTrending: flags?.isTrending,
+          workflowStatus: status || update.workflowStatus,
+          detectedAt: update.detectedAt,
+        });
+        update.isUrgent = evalUrg.isUrgent;
+        update.urgentReason = evalUrg.reason;
 
         if (status && status !== "UPDATE_DETECTED") {
           update.workflowStatus = status;

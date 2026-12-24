@@ -349,7 +349,7 @@ export function RadarDashboardView({
                       </Link>
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500/15 text-rose-400 border border-rose-500/30">
                         <Flame className="h-3 w-3" />
-                        UPDATE NOW
+                        {app.urgent_reason || "UPDATE NOW"}
                       </span>
                       {getStatusBadge(app.workflow_status)}
                     </div>

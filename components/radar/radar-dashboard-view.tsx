@@ -47,10 +47,48 @@ export function RadarDashboardView({
   const [stats, setStats] = useState<RadarDashboardStats>(initialStats);
   const [apps, setApps] = useState<RadarTrackedApp[]>(activeApps);
   const [isScanning, setIsScanning] = useState(false);
+  const [togglingUrgentId, setTogglingUrgentId] = useState<string | null>(null);
 
   // Workflow Modal States
   const [activeModalApp, setActiveModalApp] = useState<RadarTrackedApp | null>(null);
   const [modalType, setModalType] = useState<"start" | "complete" | "ready" | "release" | null>(null);
+
+  const isAppUrgent = (app: RadarTrackedApp) =>
+    Boolean(app.is_urgent || app.current_cycle?.priority === "Critical");
+
+  const urgentApps = apps.filter(isAppUrgent);
+  const regularApps = apps.filter((a) => !isAppUrgent(a));
+
+  const handleToggleUrgent = async (app: RadarTrackedApp) => {
+    const nextUrgent = !isAppUrgent(app);
+    setTogglingUrgentId(app.id);
+    setApps((prev) =>
+      prev.map((a) => (a.id === app.id ? { ...a, is_urgent: nextUrgent } : a))
+    );
+    try {
+      const res = await fetch("/api/admin/radar/apps", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: app.id, is_urgent: nextUrgent }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to update urgent status");
+      }
+      toast.success(
+        nextUrgent
+          ? `🔥 Marked ${app.app_name} for Immediate Update!`
+          : `Removed ${app.app_name} from Immediate Updates.`
+      );
+    } catch (err: any) {
+      setApps((prev) =>
+        prev.map((a) => (a.id === app.id ? { ...a, is_urgent: !nextUrgent } : a))
+      );
+      toast.error(err.message || "Could not update urgent status");
+    } finally {
+      setTogglingUrgentId(null);
+    }
+  };
 
   const handleRefresh = async () => {
     try {
@@ -249,6 +287,163 @@ export function RadarDashboardView({
         </div>
       </div>
 
+      {/* Very Important / Immediate Update Required Section */}
+      <div className="rounded-3xl border border-rose-500/35 bg-rose-500/[0.04] p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-9 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0">
+              <Flame className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-extrabold text-white">
+                  Immediate Update Required
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black tracking-wide">
+                  {urgentApps.length} URGENT
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Very important versions that must be modded and released immediately.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {urgentApps.length === 0 ? (
+          <div className="p-5 rounded-2xl border border-dashed border-rose-500/25 bg-card/60 text-center">
+            <p className="text-xs text-muted-foreground">
+              No apps marked as urgent yet. Click the{" "}
+              <span className="text-rose-400 font-semibold">Urgent</span> button on any app in the Active Radar Queue below to pin it here.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {urgentApps.map((app) => (
+              <div
+                key={app.id}
+                className="p-4 rounded-2xl bg-card border border-rose-500/35 hover:border-rose-500/60 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="relative h-12 w-12 rounded-2xl overflow-hidden border border-rose-500/30 bg-secondary flex items-center justify-center font-bold text-sm text-foreground shrink-0">
+                    {app.icon_url && (
+                      <img
+                        src={app.icon_url}
+                        alt={app.app_name}
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 h-full w-full object-cover"
+                        onError={(e) => {
+                          (e.currentTarget as HTMLElement).style.display = "none";
+                        }}
+                      />
+                    )}
+                    <span>{app.app_name.slice(0, 1).toUpperCase()}</span>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Link
+                        href={`/admin/radar/apps/${app.id}`}
+                        className="text-sm font-bold text-white hover:text-rose-400 transition-colors truncate"
+                      >
+                        {app.app_name}
+                      </Link>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500/15 text-rose-400 border border-rose-500/30">
+                        <Flame className="h-3 w-3" />
+                        UPDATE NOW
+                      </span>
+                      {getStatusBadge(app.workflow_status)}
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground mt-0.5">
+                      <span className="font-mono text-white">
+                        Play Store: {app.current_play_store_version}
+                      </span>
+                      <span>•</span>
+                      <span className="truncate max-w-[160px] font-mono">
+                        {app.package_name}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {app.workflow_status === "UPDATE_DETECTED" && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setActiveModalApp(app);
+                        setModalType("start");
+                      }}
+                      className="h-8 rounded-xl bg-rose-500 text-white font-extrabold text-xs gap-1 hover:bg-rose-400"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      <span>Start Modding</span>
+                    </Button>
+                  )}
+                  {app.workflow_status === "MODDING_STARTED" && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setActiveModalApp(app);
+                        setModalType("complete");
+                      }}
+                      className="h-8 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-extrabold text-xs gap-1"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>Mark Completed</span>
+                    </Button>
+                  )}
+                  {app.workflow_status === "MODDED_COMPLETED" && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setActiveModalApp(app);
+                        setModalType("ready");
+                      }}
+                      className="h-8 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-extrabold text-xs gap-1"
+                    >
+                      <Package className="h-3.5 w-3.5" />
+                      <span>Ready to Publish</span>
+                    </Button>
+                  )}
+                  {app.workflow_status === "READY_TO_PUBLISH" && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setActiveModalApp(app);
+                        setModalType("release");
+                      }}
+                      className="h-8 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-extrabold text-xs gap-1"
+                    >
+                      <Rocket className="h-3.5 w-3.5" />
+                      <span>Mark Mod Released</span>
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={togglingUrgentId === app.id}
+                    onClick={() => handleToggleUrgent(app)}
+                    className="h-8 px-2.5 rounded-xl border-rose-500/30 text-rose-400 hover:bg-rose-500/10 text-xs"
+                    title="Remove from Immediate Update"
+                  >
+                    Unmark
+                  </Button>
+                  <Link href={`/admin/radar/apps/${app.id}`}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 px-2.5 rounded-xl border-border bg-card hover:bg-neutral-800 text-white text-xs"
+                    >
+                      Details &rarr;
+                    </Button>
+                  </Link>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Main Section: Active Radar Pipeline & Quick Workflow Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column: Active Radar Apps (2 Cols) */}
@@ -259,7 +454,7 @@ export function RadarDashboardView({
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <span>Active Radar Queue</span>
                 <span className="text-xs text-muted-foreground font-normal">
-                  ({apps.length} pending releases)
+                  ({regularApps.length} pending releases)
                 </span>
               </h2>
             </div>
@@ -273,16 +468,18 @@ export function RadarDashboardView({
           </div>
 
           <div className="space-y-3">
-            {apps.length === 0 ? (
+            {regularApps.length === 0 ? (
               <div className="p-12 text-center rounded-3xl border border-dashed border-border bg-card">
                 <ShieldCheck className="h-8 w-8 text-amber-500 mx-auto mb-2 opacity-80" />
                 <h3 className="text-sm font-bold text-white">All Apps Up to Date!</h3>
                 <p className="text-xs text-muted-foreground mt-1">
-                  No active modding jobs in progress. When Play Store updates are detected, they appear here.
+                  {urgentApps.length > 0
+                    ? "All remaining active updates are listed in Immediate Update Required above."
+                    : "No active modding jobs in progress. When Play Store updates are detected, they appear here."}
                 </p>
               </div>
             ) : (
-              apps.map((app) => (
+              regularApps.map((app) => (
                 <div
                   key={app.id}
                   className="p-4 sm:p-5 rounded-2xl bg-card border border-border hover:border-neutral-700 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs"
@@ -389,6 +586,18 @@ export function RadarDashboardView({
                         <span>Mark Mod Released</span>
                       </Button>
                     )}
+
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={togglingUrgentId === app.id}
+                      onClick={() => handleToggleUrgent(app)}
+                      className="h-8 px-2.5 rounded-xl border-rose-500/30 text-rose-400 hover:bg-rose-500/15 text-xs gap-1"
+                      title="Mark as Very Important / Immediate Update"
+                    >
+                      <Flame className="h-3.5 w-3.5" />
+                      <span>Urgent</span>
+                    </Button>
 
                     <Link href={`/admin/radar/apps/${app.id}`}>
                       <Button

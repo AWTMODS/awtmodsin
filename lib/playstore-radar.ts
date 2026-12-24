@@ -125,6 +125,7 @@ export interface RadarAppUpdate {
   lastNotifiedAt?: string;
   lastNotifiedVersion?: string;
   isMuted?: boolean;
+  isUrgent?: boolean;
   workflowStatus?: string;
 }
 
@@ -177,18 +178,32 @@ export async function getRadarState(): Promise<RadarState> {
     if (engineRow?.setting_value?.apps && state.updates) {
       const apps = (engineRow.setting_value.apps || []) as any[];
       const statusMap = new Map<string, string>();
+      const urgentMap = new Map<string, boolean>();
       for (const app of apps) {
-        if (app.package_name) statusMap.set(app.package_name.toLowerCase(), app.workflow_status);
-        if (app.id) statusMap.set(app.id.toLowerCase(), app.workflow_status);
+        const isUrg = Boolean(app.is_urgent);
+        if (app.package_name) {
+          statusMap.set(app.package_name.toLowerCase(), app.workflow_status);
+          urgentMap.set(app.package_name.toLowerCase(), isUrg);
+        }
+        if (app.id) {
+          statusMap.set(app.id.toLowerCase(), app.workflow_status);
+          urgentMap.set(app.id.toLowerCase(), isUrg);
+        }
         const rawId = (app.id || "").replace(/^radar-/, "");
-        if (rawId) statusMap.set(rawId.toLowerCase(), app.workflow_status);
+        if (rawId) {
+          statusMap.set(rawId.toLowerCase(), app.workflow_status);
+          urgentMap.set(rawId.toLowerCase(), isUrg);
+        }
       }
 
       for (const [, update] of Object.entries(state.updates)) {
         if (!update) continue;
-        const pkgStatus = update.packageName ? statusMap.get(update.packageName.toLowerCase()) : undefined;
-        const idStatus = update.appId ? statusMap.get(update.appId.toLowerCase()) : undefined;
+        const pkgKey = update.packageName?.toLowerCase();
+        const idKey = update.appId?.toLowerCase();
+        const pkgStatus = pkgKey ? statusMap.get(pkgKey) : undefined;
+        const idStatus = idKey ? statusMap.get(idKey) : undefined;
         const status = pkgStatus || idStatus;
+        update.isUrgent = Boolean((pkgKey && urgentMap.get(pkgKey)) || (idKey && urgentMap.get(idKey)));
 
         if (status && status !== "UPDATE_DETECTED") {
           update.workflowStatus = status;
@@ -226,6 +241,7 @@ export async function getRadarState(): Promise<RadarState> {
               playStoreVersion: app.current_play_store_version || "v1.0.0",
               detectedAt: app.last_detected_at || new Date().toISOString(),
               isMuted: false,
+              isUrgent: Boolean(app.is_urgent),
               workflowStatus: "UPDATE_DETECTED",
             };
           }

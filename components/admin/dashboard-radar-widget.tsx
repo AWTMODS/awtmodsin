@@ -18,6 +18,7 @@ export interface RadarAppUpdate {
   changelog?: string;
   detectedAt: string;
   isMuted?: boolean;
+  isUrgent?: boolean;
   workflowStatus?: string;
 }
 
@@ -186,9 +187,9 @@ export function DashboardRadarWidget({
     }
   };
 
-  const updateList = Object.values(updates).filter(
-    (u) => !u.isMuted && (!u.workflowStatus || u.workflowStatus === "UPDATE_DETECTED")
-  );
+  const updateList = Object.values(updates)
+    .filter((u) => !u.isMuted && (!u.workflowStatus || u.workflowStatus === "UPDATE_DETECTED"))
+    .sort((a, b) => (b.isUrgent ? 1 : 0) - (a.isUrgent ? 1 : 0));
   const hasUpdates = updateList.length > 0;
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredUpdates = normalizedQuery
@@ -318,7 +319,11 @@ export function DashboardRadarWidget({
               {filteredUpdates.map((app) => (
               <div
                 key={app.appId}
-                className="p-3.5 rounded-2xl border border-border/80 bg-background/60 backdrop-blur-xs flex flex-col justify-between gap-3 shadow-2xs min-w-0 overflow-hidden"
+                className={`p-3.5 rounded-2xl border backdrop-blur-xs flex flex-col justify-between gap-3 shadow-2xs min-w-0 overflow-hidden ${
+                  app.isUrgent
+                    ? "border-rose-500/45 bg-rose-500/[0.06]"
+                    : "border-border/80 bg-background/60"
+                }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2.5">
@@ -341,9 +346,16 @@ export function DashboardRadarWidget({
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <span className="font-bold text-sm text-foreground line-clamp-1 block leading-snug" title={app.appName}>
-                          {app.appName}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-sm text-foreground line-clamp-1 leading-snug" title={app.appName}>
+                            {app.appName}
+                          </span>
+                          {app.isUrgent && (
+                            <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-black uppercase">
+                              Urgent
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[10px] text-muted-foreground font-mono truncate block mt-0.5" title={app.packageName}>
                           {app.packageName}
                         </span>

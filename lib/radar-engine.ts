@@ -30,6 +30,7 @@ export interface RadarTrackedApp {
   current_play_store_version: string;
   last_detected_version?: string;
   is_active_tracking: boolean;
+  is_urgent?: boolean;
   workflow_status: RadarWorkflowStatus;
   last_scanned_at: string;
   last_detected_at?: string;
@@ -1241,6 +1242,42 @@ export async function removeRadarApp(id: string): Promise<boolean> {
 
   await persistState(state);
   return true;
+}
+
+export async function toggleRadarAppUrgent(
+  id: string,
+  isUrgent: boolean
+): Promise<{ success: boolean; app?: RadarTrackedApp }> {
+  return withStateLock(async () => {
+    const state = await loadState();
+    const app = await findRadarApp(state, id);
+    if (!app) return { success: false };
+
+    const now = new Date().toISOString();
+    app.is_urgent = isUrgent;
+    app.updated_at = now;
+
+    // Also update current cycle priority to Critical when marked urgent
+    const activeCycle = state.cycles.find(
+      (c) => c.radar_app_id === app.id && c.workflow_status !== "MOD_RELEASED"
+    );
+    if (activeCycle) {
+      activeCycle.priority = isUrgent ? "Critical" : activeCycle.priority === "Critical" ? "High" : activeCycle.priority;
+      activeCycle.updated_at = now;
+    }
+
+    state.activities.unshift({
+      id: `act-${Date.now()}`,
+      radar_app_id: app.id,
+      app_name: app.app_name,
+      action: isUrgent ? "MARKED_URGENT_UPDATE" : "UNMARKED_URGENT_UPDATE",
+      performed_by: "Admin",
+      created_at: now,
+    });
+
+    await persistState(state);
+    return { success: true, app };
+  });
 }
 
 // ==============================================================================

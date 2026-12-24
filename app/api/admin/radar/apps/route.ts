@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getRadarTrackedApps, addRadarApp, removeRadarApp } from "@/lib/radar-engine";
+import { getRadarTrackedApps, addRadarApp, removeRadarApp, toggleRadarAppUrgent } from "@/lib/radar-engine";
 
 export const dynamic = "force-dynamic";
 
@@ -50,5 +50,22 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ success });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to remove app" }, { status: 500 });
+  }
+}
+
+export async function PATCH(req: Request) {
+  try {
+    const body = await req.json();
+    const { id, is_urgent } = body || {};
+    if (!id || typeof is_urgent !== "boolean") {
+      return NextResponse.json({ error: "id and boolean is_urgent are required" }, { status: 400 });
+    }
+    const result = await toggleRadarAppUrgent(id, is_urgent);
+    if (!result.success) {
+      return NextResponse.json({ error: "Radar app not found" }, { status: 404 });
+    }
+    return NextResponse.json({ success: true, app: result.app });
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message || "Failed to update urgent status" }, { status: 500 });
   }
 }

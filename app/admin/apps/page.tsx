@@ -1,4 +1,4 @@
-import { getApplications, getCategories } from "@/lib/db";
+import { getAdminAppsList, getCategories } from "@/lib/db";
 import { AppsTable } from "@/components/admin/apps-table";
 
 export const dynamic = "force-dynamic";
@@ -15,8 +15,8 @@ export default async function AdminAppsPage({
 }: {
   searchParams?: { status?: string; category?: string; type?: string };
 }) {
-  const [{ applications }, categories] = await Promise.all([
-    getApplications({ limit: 1000, status: "all" }),
+  const [applications, categories] = await Promise.all([
+    getAdminAppsList(1000),
     getCategories(),
   ]);
 

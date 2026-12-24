@@ -192,7 +192,7 @@ export async function getApplications(options?: {
         const appIds = data.map((item: any) => item.id);
         const dlCounts: Record<string, number> = {};
 
-        if (appIds.length > 0) {
+        if (appIds.length > 0 && appIds.length <= 100) {
           const { data: dlData } = await supabase
             .from("downloads")
             .select("application_id")
@@ -850,6 +850,46 @@ export async function getSiteStats() {
 
   cachedStats = { data: result, timestamp: now };
   return result;
+}
+
+export async function getAdminAppsList(limit: number = 1000): Promise<Application[]> {
+  const cacheKey = `admin_apps_list_${limit}`;
+  const now = Date.now();
+  const cached = cachedAppsMap.get(cacheKey);
+  if (cached && now - cached.timestamp < 15000) {
+    return cached.data.applications;
+  }
+
+  const supabase = getDbClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("applications")
+        .select(
+          "id, name, slug, package_name, developer, category_id, platform, icon_url, is_featured, status, created_at, updated_at, category:categories(id, name, slug), versions:application_versions(id, version_name, version_code, is_latest, created_at)"
+        )
+        .order("created_at", { ascending: false })
+        .range(0, Math.max(0, limit - 1));
+
+      if (!error && data) {
+        const apps = data.map((item: any) => ({
+          ...item,
+          downloads_count: 0,
+          latest_version:
+            item.versions?.find((v: any) => v.is_latest) || item.versions?.[0],
+        })) as Application[];
+        cachedAppsMap.set(cacheKey, {
+          data: { applications: apps, total: apps.length },
+          timestamp: now,
+        });
+        return apps;
+      }
+    } catch {
+      // Fallback
+    }
+  }
+
+  return memoryApps.slice(0, limit);
 }
 
 export async function getAdminTopApps(limit: number = 5): Promise<Application[]> {

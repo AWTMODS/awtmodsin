@@ -178,7 +178,7 @@ let inflightLoadState: Promise<RadarInMemoryState> | null = null;
  * Ensures state is loaded from Supabase tables or JSON setting document,
  * and automatically synchronizes all detected Play Store updates.
  */
-async function loadState(options?: { skipReconcile?: boolean }): Promise<RadarInMemoryState> {
+async function loadState(options?: { skipReconcile?: boolean; repairPlaceholders?: boolean }): Promise<RadarInMemoryState> {
   const supabase = getDbClient();
   if (!supabase) return inMemoryState;
 
@@ -194,11 +194,14 @@ async function loadState(options?: { skipReconcile?: boolean }): Promise<RadarIn
   inflightLoadState = (async () => {
     let radarSettingValue: any = null;
     try {
-      // 1. Primary: Read both radar_engine_full_state and playstore_radar_state in one query
+      // 1. Primary: Read radar_engine_full_state (and playstore_radar_state only when reconciling)
+      const keysToFetch = options?.skipReconcile
+        ? [STORAGE_KEY]
+        : [STORAGE_KEY, "playstore_radar_state"];
       const { data: settingsRows } = await supabase
         .from("site_settings")
         .select("setting_key, setting_value")
-        .in("setting_key", [STORAGE_KEY, "playstore_radar_state"]);
+        .in("setting_key", keysToFetch);
 
       const docData = (settingsRows || []).find((r: any) => r.setting_key === STORAGE_KEY);
       const radarRow = (settingsRows || []).find((r: any) => r.setting_key === "playstore_radar_state");
@@ -422,10 +425,10 @@ async function loadState(options?: { skipReconcile?: boolean }): Promise<RadarIn
     }
 
     // 4. Auto-repair any apps stuck with placeholder version ("1.0.0" / "1.0" / "Latest" / "VARY" / empty)
-    // using real latest version from application_versions, remarks, or Google Play Store
-    const placeholderApps = inMemoryState.apps.filter((a) =>
-      isPlaceholderVersion(a.current_play_store_version)
-    );
+    // Only run during explicit radar scans (not on read-only admin page renders) to avoid Play Store network latency.
+    const placeholderApps = options?.repairPlaceholders
+      ? inMemoryState.apps.filter((a) => isPlaceholderVersion(a.current_play_store_version))
+      : [];
     if (placeholderApps.length > 0 && supabase) {
       let repaired = false;
       const { data: catalogRows } = await supabase
@@ -1656,7 +1659,7 @@ export async function addRadarRemark(params: {
 }
 
 export async function getRadarReleases(search?: string): Promise<RadarRelease[]> {
-  const state = await loadState();
+  const state = await loadState({ skipReconcile: true });
   let list = [...state.releases];
 
   if (search) {
@@ -1676,7 +1679,7 @@ export async function getRadarLogs(): Promise<{
   scannerLogs: RadarScannerLog[];
   activityLogs: RadarActivityLog[];
 }> {
-  const state = await loadState();
+  const state = await loadState({ skipReconcile: true });
   return {
     scannerLogs: state.scannerLogs.slice(0, 50),
     activityLogs: state.activities.slice(0, 100),

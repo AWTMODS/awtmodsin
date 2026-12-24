@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { unstable_cache, revalidateTag } from "next/cache";
 import { createServerSupabaseClient } from "./supabase/server";
 import { createNeonCompatClient } from "./neon-compat";
 import { getEnv } from "./env";
@@ -45,6 +46,11 @@ export function invalidateDbCache() {
   cachedAppsMap.clear();
   cachedSlugMap.clear();
   cachedChartMap.clear();
+  try {
+    revalidateTag("admin-db");
+  } catch {
+    // Ignore outside Next.js request context
+  }
 }
 
 // Persistent singleton Supabase client with HTTP connection pooling
@@ -803,51 +809,55 @@ export async function getSiteStats() {
     return cachedStats.data;
   }
 
-  const supabase = getDbClient();
+  const fetchStats = unstable_cache(
+    async () => {
+      const supabase = getDbClient();
 
-  if (supabase) {
-    try {
-      const [pubAppsCount, draftAppsCount, catsCount, dlsCount] = await Promise.all([
-        supabase.from("applications").select("id", { count: "exact", head: true }).eq("status", "published"),
-        supabase.from("applications").select("id", { count: "exact", head: true }).eq("status", "draft"),
-        supabase.from("categories").select("id", { count: "exact", head: true }).eq("is_active", true),
-        supabase.from("downloads").select("id", { count: "exact", head: true }),
-      ]);
+      if (supabase) {
+        try {
+          const [pubAppsCount, draftAppsCount, catsCount, dlsCount] = await Promise.all([
+            supabase.from("applications").select("id", { count: "exact", head: true }).eq("status", "published"),
+            supabase.from("applications").select("id", { count: "exact", head: true }).eq("status", "draft"),
+            supabase.from("categories").select("id", { count: "exact", head: true }).eq("is_active", true),
+            supabase.from("downloads").select("id", { count: "exact", head: true }),
+          ]);
 
-      const publishedApps = pubAppsCount.count || 0;
-      const draftApps = draftAppsCount.count || 0;
-      const totalApps = publishedApps + draftApps;
-      const totalCategories = catsCount.count || 0;
-      const totalDownloads = dlsCount.count || 0; // Original live platform count
+          const publishedApps = pubAppsCount.count || 0;
+          const draftApps = draftAppsCount.count || 0;
+          const totalApps = publishedApps + draftApps;
+          const totalCategories = catsCount.count || 0;
+          const totalDownloads = dlsCount.count || 0;
 
-      const result = {
-        totalApps,
+          return {
+            totalApps,
+            publishedApps,
+            draftApps,
+            totalDownloads,
+            totalCategories,
+            recentUpdates: publishedApps,
+          };
+        } catch {
+          // Fallback
+        }
+      }
+
+      const publishedApps = memoryApps.filter((a) => a.status === "published").length;
+      const draftApps = memoryApps.filter((a) => a.status === "draft").length;
+
+      return {
+        totalApps: publishedApps + draftApps,
         publishedApps,
         draftApps,
-        totalDownloads,
-        totalCategories,
+        totalDownloads: memoryDownloads.length,
+        totalCategories: memoryCategories.filter((c) => c.is_active).length,
         recentUpdates: publishedApps,
       };
+    },
+    ["admin-site-stats"],
+    { revalidate: 30, tags: ["admin-db"] }
+  );
 
-      cachedStats = { data: result, timestamp: now };
-      return result;
-    } catch {
-      // Fallback
-    }
-  }
-
-  const publishedApps = memoryApps.filter((a) => a.status === "published").length;
-  const draftApps = memoryApps.filter((a) => a.status === "draft").length;
-
-  const result = {
-    totalApps: publishedApps + draftApps,
-    publishedApps,
-    draftApps,
-    totalDownloads: memoryDownloads.length,
-    totalCategories: memoryCategories.filter((c) => c.is_active).length,
-    recentUpdates: publishedApps,
-  };
-
+  const result = await fetchStats();
   cachedStats = { data: result, timestamp: now };
   return result;
 }
@@ -860,36 +870,43 @@ export async function getAdminAppsList(limit: number = 1000): Promise<Applicatio
     return cached.data.applications;
   }
 
-  const supabase = getDbClient();
-  if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from("applications")
-        .select(
-          "id, name, slug, package_name, developer, category_id, platform, icon_url, is_featured, status, created_at, updated_at, category:categories(id, name, slug), versions:application_versions(id, version_name, version_code, is_latest, created_at)"
-        )
-        .order("created_at", { ascending: false })
-        .range(0, Math.max(0, limit - 1));
+  const fetchList = unstable_cache(
+    async (lim: number) => {
+      const supabase = getDbClient();
+      if (supabase) {
+        try {
+          const { data, error } = await supabase
+            .from("applications")
+            .select(
+              "id, name, slug, package_name, developer, category_id, platform, icon_url, is_featured, status, created_at, updated_at, category:categories(id, name, slug), versions:application_versions(id, version_name, version_code, is_latest, created_at)"
+            )
+            .order("created_at", { ascending: false })
+            .range(0, Math.max(0, lim - 1));
 
-      if (!error && data) {
-        const apps = data.map((item: any) => ({
-          ...item,
-          downloads_count: 0,
-          latest_version:
-            item.versions?.find((v: any) => v.is_latest) || item.versions?.[0],
-        })) as Application[];
-        cachedAppsMap.set(cacheKey, {
-          data: { applications: apps, total: apps.length },
-          timestamp: now,
-        });
-        return apps;
+          if (!error && data) {
+            return data.map((item: any) => ({
+              ...item,
+              downloads_count: 0,
+              latest_version:
+                item.versions?.find((v: any) => v.is_latest) || item.versions?.[0],
+            })) as Application[];
+          }
+        } catch {
+          // Fallback
+        }
       }
-    } catch {
-      // Fallback
-    }
-  }
+      return memoryApps.slice(0, lim);
+    },
+    ["admin-apps-list"],
+    { revalidate: 30, tags: ["admin-db"] }
+  );
 
-  return memoryApps.slice(0, limit);
+  const apps = await fetchList(limit);
+  cachedAppsMap.set(cacheKey, {
+    data: { applications: apps, total: apps.length },
+    timestamp: now,
+  });
+  return apps;
 }
 
 export async function getAdminTopApps(limit: number = 5): Promise<Application[]> {
@@ -898,41 +915,47 @@ export async function getAdminTopApps(limit: number = 5): Promise<Application[]>
     return cachedAdminTopApps.data.slice(0, limit);
   }
 
-  const supabase = getDbClient();
-  if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from("applications")
-        .select("id, name, status, icon_url, category:categories(name)")
-        .order("created_at", { ascending: false })
-        .limit(limit);
+  const fetchTop = unstable_cache(
+    async (lim: number) => {
+      const supabase = getDbClient();
+      if (supabase) {
+        try {
+          const { data, error } = await supabase
+            .from("applications")
+            .select("id, name, status, icon_url, category:categories(name)")
+            .order("created_at", { ascending: false })
+            .limit(lim);
 
-      if (!error && data) {
-        const counts = await Promise.all(
-          data.map((app: any) =>
-            supabase
-              .from("downloads")
-              .select("id", { count: "exact", head: true })
-              .eq("application_id", app.id)
-              .then((res: any) => res.count || 0)
-              .catch(() => 0)
-          )
-        );
+          if (!error && data) {
+            const counts = await Promise.all(
+              data.map((app: any) =>
+                supabase
+                  .from("downloads")
+                  .select("id", { count: "exact", head: true })
+                  .eq("application_id", app.id)
+                  .then((res: any) => res.count || 0)
+                  .catch(() => 0)
+              )
+            );
 
-        const apps = data.map((item: any, idx: number) => ({
-          ...item,
-          downloads_count: counts[idx] || 0,
-        })) as Application[];
-
-        cachedAdminTopApps = { data: apps, timestamp: now };
-        return apps;
+            return data.map((item: any, idx: number) => ({
+              ...item,
+              downloads_count: counts[idx] || 0,
+            })) as Application[];
+          }
+        } catch {
+          // Fallback
+        }
       }
-    } catch {
-      // Fallback
-    }
-  }
+      return memoryApps.slice(0, lim);
+    },
+    ["admin-top-apps"],
+    { revalidate: 30, tags: ["admin-db"] }
+  );
 
-  return memoryApps.slice(0, limit);
+  const apps = await fetchTop(limit);
+  cachedAdminTopApps = { data: apps, timestamp: now };
+  return apps;
 }
 
 export async function getAnalyticsChartData(days: number = 30) {

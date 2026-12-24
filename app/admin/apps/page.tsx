@@ -3,8 +3,6 @@ import { AppsTable } from "@/components/admin/apps-table";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
-export const revalidate = 0;
-export const fetchCache = "force-no-store";
 
 export const metadata = {
   title: "Application Management | AWTMods Admin",

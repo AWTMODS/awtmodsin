@@ -1,6 +1,6 @@
 import { getDbClient, getSiteSettings } from "./db";
 import { isNewerVersion, compareVersions, isPlaceholderVersion } from "./version-comparator";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import {
   getRadarState,
   saveRadarState,
@@ -198,10 +198,18 @@ async function loadState(options?: { skipReconcile?: boolean; repairPlaceholders
       const keysToFetch = options?.skipReconcile
         ? [STORAGE_KEY]
         : [STORAGE_KEY, "playstore_radar_state"];
-      const { data: settingsRows } = await supabase
-        .from("site_settings")
-        .select("setting_key, setting_value")
-        .in("setting_key", keysToFetch);
+      const fetchRadarSettings = unstable_cache(
+        async (keys: string[]) => {
+          const { data } = await supabase
+            .from("site_settings")
+            .select("setting_key, setting_value")
+            .in("setting_key", keys);
+          return data || [];
+        },
+        ["radar-engine-settings"],
+        { revalidate: 30, tags: ["radar-state"] }
+      );
+      const settingsRows = await fetchRadarSettings(keysToFetch);
 
       const docData = (settingsRows || []).find((r: any) => r.setting_key === STORAGE_KEY);
       const radarRow = (settingsRows || []).find((r: any) => r.setting_key === "playstore_radar_state");
@@ -582,6 +590,7 @@ async function persistState(state: RadarInMemoryState) {
   } catch { }
 
   try {
+    revalidateTag("radar-state");
     revalidatePath("/admin");
     revalidatePath("/admin/radar");
     revalidatePath("/admin/radar/apps");

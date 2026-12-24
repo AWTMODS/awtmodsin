@@ -1,6 +1,7 @@
 import { Pool } from "pg";
 import dns from "dns";
 import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
+import { unstable_cache } from "next/cache";
 
 const DEFAULT_SUPABASE_URL = "https://uzmskxruuvfgokststox.supabase.co";
 const DEFAULT_SUPABASE_SERVICE_ROLE_KEY = "";
@@ -102,6 +103,34 @@ function isQuotaOrConnError(err: any): boolean {
   );
 }
 
+async function fetchActiveProviderCached(): Promise<string | null> {
+  const sb = getSupabaseHttpsClient();
+  if (!sb) return null;
+  const fetcher = unstable_cache(
+    async () => {
+      const { data } = await Promise.race([
+        sb
+          .from("site_settings")
+          .select("setting_value")
+          .eq("setting_key", "infra_routing_config")
+          .limit(1)
+          .maybeSingle(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("infra_routing_config REST timeout")), 3000)
+        ),
+      ]);
+      return (data?.setting_value?.activeProvider as string) || null;
+    },
+    ["infra-routing-config"],
+    { revalidate: 60, tags: ["infra-routing"] }
+  );
+  try {
+    return await fetcher();
+  } catch {
+    return null;
+  }
+}
+
 async function resolveActiveConnStr(explicitOverride?: string): Promise<string> {
   if (explicitOverride) {
     cachedActiveConnStr = explicitOverride.trim();
@@ -135,22 +164,11 @@ async function resolveActiveConnStr(explicitOverride?: string): Promise<string> 
       const prismaUrl = getPrismaConnStr();
       const neonUrl = getNeonConnStr();
 
-      // 1. Check infra_routing_config via Supabase HTTPS REST first (0 TCP connections used!)
+      // 1. Check infra_routing_config via shared Next.js Data Cache / Supabase HTTPS REST
       const sb = getSupabaseHttpsClient();
       if (sb) {
         try {
-          const { data } = await Promise.race([
-            sb
-              .from("site_settings")
-              .select("setting_value")
-              .eq("setting_key", "infra_routing_config")
-              .limit(1)
-              .maybeSingle(),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error("infra_routing_config REST timeout")), 3000)
-            ),
-          ]);
-          const activeProvider = data?.setting_value?.activeProvider;
+          const activeProvider = await fetchActiveProviderCached();
           if (activeProvider === "supabase") {
             cachedActiveProvider = "supabase";
             cachedActiveConnStr = supaUrl || "__supabase_https__";

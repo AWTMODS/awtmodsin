@@ -1,4 +1,4 @@
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import { getDbClient, getSiteSettings, getApplicationById } from "@/lib/db";
 import { isNewerVersion, compareVersions, isPlaceholderVersion } from "./version-comparator";
 
@@ -149,10 +149,18 @@ export async function getRadarState(): Promise<RadarState> {
   }
 
   try {
-    const { data: settingsRows } = await supabase
-      .from("site_settings")
-      .select("setting_key, setting_value")
-      .in("setting_key", [RADAR_SETTING_KEY, "radar_engine_full_state"]);
+    const fetchRadarRows = unstable_cache(
+      async () => {
+        const { data } = await supabase
+          .from("site_settings")
+          .select("setting_key, setting_value")
+          .in("setting_key", [RADAR_SETTING_KEY, "radar_engine_full_state"]);
+        return data || [];
+      },
+      ["playstore-radar-state"],
+      { revalidate: 30, tags: ["radar-state"] }
+    );
+    const settingsRows = await fetchRadarRows();
 
     const radarRow = (settingsRows || []).find((r: any) => r.setting_key === RADAR_SETTING_KEY);
     const engineRow = (settingsRows || []).find((r: any) => r.setting_key === "radar_engine_full_state");
@@ -254,6 +262,7 @@ export async function saveRadarState(state: RadarState): Promise<void> {
   );
 
   try {
+    revalidateTag("radar-state");
     revalidatePath("/admin");
     revalidatePath("/admin/apps");
   } catch {}

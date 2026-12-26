@@ -3208,9 +3208,79 @@ export async function POST(req: Request) {
       String(chatId) === String(settings.telegramChannelId);
 
     // ==========================================================
-    // 2.35 CLOUD / STORAGE CHANNEL FORWARDED LINK EXTRACTOR
+    // 2.34 CLOUD / STORAGE CHANNEL DIRECT FILE INDEXER (VIP file_id)
     // ==========================================================
     const privateCloudChannelId = String(settings.telegramPrivateChannelId || "-1004449242945");
+    const cloudChatUsername = (message.chat?.username || "").toLowerCase();
+    const isCloudChannel =
+      String(chatId) === privateCloudChannelId ||
+      cloudChatUsername === "awtmodsfilescloud";
+
+    if (isCloudChannel && doc) {
+      const docFileName = doc.file_name || "";
+      const docText = (caption || text || "").trim();
+      const { matchedApp } = await matchApplicationByApk(docFileName, docText);
+      const supabaseCloud = getDbClient();
+
+      if (matchedApp && supabaseCloud) {
+        let { data: verData } = await supabaseCloud
+          .from("application_versions")
+          .select("id")
+          .eq("application_id", matchedApp.id)
+          .order("is_latest", { ascending: false })
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (verData) {
+          const cleanChan = String(chatId).replace(/^-100/, "").replace(/^-/, "");
+          const tgUrl = `https://t.me/c/${cleanChan}/${message.message_id}`;
+
+          const { data: existingTgSrc } = await supabaseCloud
+            .from("download_sources")
+            .select("id")
+            .eq("version_id", verData.id)
+            .eq("hosting_provider", "telegram")
+            .limit(1)
+            .maybeSingle();
+
+          if (existingTgSrc) {
+            await supabaseCloud
+              .from("download_sources")
+              .update({
+                storage_key: doc.file_id,
+                download_url: tgUrl,
+                mirror_name: "Telegram Direct VIP",
+                is_active: true,
+              })
+              .eq("id", existingTgSrc.id);
+          } else {
+            await supabaseCloud.from("download_sources").insert({
+              version_id: verData.id,
+              download_type: "external",
+              hosting_provider: "telegram",
+              download_url: tgUrl,
+              storage_key: doc.file_id,
+              mirror_name: "Telegram Direct VIP",
+              is_primary: false,
+              is_active: true,
+            });
+          }
+
+          purgeAppCaches(matchedApp.slug);
+        }
+      }
+
+      return NextResponse.json({
+        ok: true,
+        cloudFileIndexed: Boolean(matchedApp),
+        app: matchedApp?.slug || null,
+      });
+    }
+
+    // ==========================================================
+    // 2.35 CLOUD / STORAGE CHANNEL FORWARDED LINK EXTRACTOR
+    // ==========================================================
     if (String(chatId) === privateCloudChannelId && !doc) {
       const fullText = (caption || text || "").trim();
       const fileLinkMatch = fullText.match(/File\s*Link(?:\s*\([^)]+\))?\s*:\s*(https?:\/\/[^\s]+)/i);

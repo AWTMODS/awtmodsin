@@ -3285,16 +3285,56 @@ export async function POST(req: Request) {
       const fullText = (caption || text || "").trim();
       const fileLinkMatch = fullText.match(/File\s*Link(?:\s*\([^)]+\))?\s*:\s*(https?:\/\/[^\s]+)/i);
       const parsedCloud = parseApkReleaseInfo(fullText, fullText, 0);
-      const extractedUrl = fileLinkMatch?.[1]?.trim() || parsedCloud.externalUrls[0]?.url;
+      const sizeMatch = fullText.match(/File\s*Size\s*:\s*([^\n\r]+)/i);
+      const defaultSize = sizeMatch?.[1]?.trim() || parsedCloud.fileSize;
 
-      if (extractedUrl) {
+      // Support multi-link summaries (e.g. "📄 App.apk\nhttps://devuploads.com/...") as well as single File Link posts
+      const entries: Array<{ extractedUrl: string; extractedFileName: string; extractedSize: string }> = [];
+      if (fileLinkMatch?.[1]) {
         const fileNameMatch = fullText.match(/File\s*Name\s*:\s*([^\n\r]+)/i);
-        const extractedFileName = (fileNameMatch?.[1] || fullText.split("\n")[0] || "").trim();
-        const sizeMatch = fullText.match(/File\s*Size\s*:\s*([^\n\r]+)/i);
-        const extractedSize = sizeMatch?.[1]?.trim() || parsedCloud.fileSize;
-        const parsedFile = parseApkReleaseInfo(extractedFileName, fullText, 0);
+        const firstLine = (fullText.split("\n")[0] || "").replace(/^[\s📄📁🔗]+/, "").trim();
+        entries.push({
+          extractedUrl: fileLinkMatch[1].trim(),
+          extractedFileName: (fileNameMatch?.[1] || firstLine).trim(),
+          extractedSize: defaultSize,
+        });
+      } else {
+        const lines = fullText.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i++) {
+          const urlMatch = lines[i].match(/(https?:\/\/[^\s]+)/i);
+          if (!urlMatch) continue;
+          const url = urlMatch[1].trim();
+          let fileLine = lines[i].replace(urlMatch[0], "").replace(/^[\s📄📁🔗:-]+/, "").trim();
+          if (!fileLine) {
+            for (let j = i - 1; j >= 0; j--) {
+              const prev = lines[j].trim();
+              if (!prev) continue;
+              if (/^https?:\/\//i.test(prev)) break;
+              if (/^🎉|^all done/i.test(prev)) break;
+              fileLine = prev.replace(/^[\s📄📁🔗]+/, "").replace(/^File\s*Name\s*:\s*/i, "").trim();
+              break;
+            }
+          }
+          if (!fileLine) {
+            fileLine = (lines.find((l: string) => l.trim() && !/^https?:\/\//i.test(l.trim()) && !/^🎉|^all done/i.test(l.trim())) || "").replace(/^[\s📄📁🔗]+/, "").trim();
+          }
+          entries.push({
+            extractedUrl: url,
+            extractedFileName: fileLine || url,
+            extractedSize: defaultSize,
+          });
+        }
+      }
 
-        const { matchedApp, candidates } = await matchApplicationByApk(extractedFileName, fullText);
+      const syncedSlugs: string[] = [];
+      const unmatchedNames: string[] = [];
+      let lastBatchCount = 0;
+
+      for (const entry of entries) {
+        const { extractedUrl, extractedFileName, extractedSize } = entry;
+        const parsedFile = parseApkReleaseInfo(extractedFileName, extractedFileName, 0);
+
+        const { matchedApp, candidates } = await matchApplicationByApk(extractedFileName, extractedFileName);
         const supabaseCloud = getDbClient();
 
         if (matchedApp && supabaseCloud) {
@@ -3598,7 +3638,8 @@ export async function POST(req: Request) {
               { onConflict: "setting_key" }
             );
 
-            return NextResponse.json({ ok: true, cloudChannelSynced: matchedApp.slug, batchCount: batchItems.length });
+            syncedSlugs.push(matchedApp.slug);
+            lastBatchCount = batchItems.length;
           }
         } else {
           const topCandidates = candidates.slice(0, 5);
@@ -3680,8 +3721,17 @@ export async function POST(req: Request) {
             }),
           }).catch(() => {});
 
-          return NextResponse.json({ ok: true, cloudChannelUnmatched: extractedFileName });
+          unmatchedNames.push(extractedFileName);
         }
+      }
+
+      if (entries.length > 0) {
+        return NextResponse.json({
+          ok: true,
+          cloudChannelSynced: syncedSlugs,
+          cloudChannelUnmatched: unmatchedNames,
+          batchCount: lastBatchCount,
+        });
       }
     }
 

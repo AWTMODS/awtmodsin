@@ -685,8 +685,24 @@ class NeonQueryBuilder {
       if (!isRetry) {
         const activeUrl = await resolveActiveConnStr(this.explicitOverride);
         if (cachedActiveProvider === "supabase" || activeUrl === "__supabase_https__") {
-          const sbRes = await this.executeOnSupabaseHttps();
-          if (sbRes) return sbRes;
+          const sbRes: any = await this.executeOnSupabaseHttps();
+          const isSbRestricted =
+            sbRes &&
+            (sbRes.status === 402 ||
+              isQuotaOrConnError(sbRes.error) ||
+              String(sbRes.error?.message || "").toLowerCase().includes("exceed_egress_quota"));
+          if (sbRes && !isSbRestricted) return sbRes;
+          if (isSbRestricted) {
+            for (const fallbackUrl of getFallbackConnStrs()) {
+              const fbPool = getNeonPool(fallbackUrl);
+              if (!fbPool) continue;
+              this.pool = fbPool;
+              cachedActiveConnStr = fallbackUrl;
+              cachedActiveAt = Date.now();
+              cachedActiveProvider = null;
+              break;
+            }
+          }
         }
         const resolvedPool = getNeonPool(activeUrl);
         if (resolvedPool) this.pool = resolvedPool;

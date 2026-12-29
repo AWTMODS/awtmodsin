@@ -34,7 +34,7 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
     const { action, postId, appId, scheduledFor, gapMinutes } = body as {
-      action: "publish_now" | "cancel" | "reschedule" | "reschedule_all";
+      action: "publish_now" | "cancel" | "reschedule" | "reschedule_all" | "clear_overdue";
       postId?: string;
       appId?: string;
       scheduledFor?: string;
@@ -43,6 +43,27 @@ export async function POST(req: Request) {
 
     if (!action) {
       return NextResponse.json({ error: "Missing action" }, { status: 400 });
+    }
+
+    if (action === "clear_overdue") {
+      const allPosts = await getScheduledPosts();
+      const now = Date.now();
+      let clearedCount = 0;
+      const updated = allPosts.map((p) => {
+        if (p.status === "pending" && new Date(p.scheduledFor).getTime() <= now) {
+          clearedCount++;
+          return { ...p, status: "published" as const };
+        }
+        return p;
+      });
+      if (clearedCount > 0) {
+        await saveScheduledPosts(updated);
+      }
+      return NextResponse.json({
+        success: true,
+        posts: updated,
+        clearedCount,
+      });
     }
 
     if (action === "reschedule_all") {

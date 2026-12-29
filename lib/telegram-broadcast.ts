@@ -392,6 +392,10 @@ export async function broadcastToTelegram(
             release_notes: version?.release_notes || undefined,
           }, downloadPageUrl).catch(() => {});
 
+          import("./telegram-scheduler")
+            .then((m) => m.markAppScheduledPostsPublished(app.id))
+            .catch(() => {});
+
           return {
             success: true,
             message: `Successfully posted ${app.name} to ${channelId}`,
@@ -418,6 +422,10 @@ export async function broadcastToTelegram(
       version_code: version?.version_code,
       release_notes: version?.release_notes || undefined,
     }, downloadPageUrl).catch(() => {});
+
+    import("./telegram-scheduler")
+      .then((m) => m.markAppScheduledPostsPublished(app.id))
+      .catch(() => {});
 
     return {
       success: true,

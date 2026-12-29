@@ -102,6 +102,9 @@ export function DashboardScheduledPostsWidget({
   };
 
   const pendingPosts = posts.filter((p) => p.status === "pending");
+  const overdueCount = pendingPosts.filter(
+    (p) => new Date(p.scheduledFor).getTime() <= Date.now()
+  ).length;
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const matchesQuery = (p: ScheduledPost) =>
     !normalizedQuery ||
@@ -180,6 +183,27 @@ export function DashboardScheduledPostsWidget({
       toast.error(err.message || "Failed to reschedule posts");
     } finally {
       setReschedulingAll(false);
+    }
+  };
+
+  const handleClearOverdue = async () => {
+    setIsRefreshing(true);
+    try {
+      const res = await fetch("/api/admin/telegram/scheduled", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "clear_overdue" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to clear overdue posts");
+      if (Array.isArray(data.posts)) {
+        setPosts(data.posts);
+      }
+      toast.success(`Cleared ${data.clearedCount || 0} already-posted / overdue item(s).`);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to clear overdue posts");
+    } finally {
+      setIsRefreshing(false);
     }
   };
 
@@ -283,6 +307,20 @@ export function DashboardScheduledPostsWidget({
               {reschedulingAll ? "Applying..." : "Reschedule All"}
             </Button>
           </div>
+
+          {overdueCount > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isRefreshing}
+              onClick={handleClearOverdue}
+              className="rounded-xl px-3 gap-1.5 font-semibold border-amber-500/40 text-amber-500 hover:bg-amber-500/10"
+              title="Mark all overdue items as already posted"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>Clear Overdue ({overdueCount})</span>
+            </Button>
+          )}
 
           <Button
             size="sm"

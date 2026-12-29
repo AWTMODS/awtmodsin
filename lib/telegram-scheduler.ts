@@ -124,6 +124,25 @@ export async function scheduleBatchAppPosts(
 }
 
 /**
+ * Marks any pending scheduled posts for a given appId as published
+ * (called automatically whenever an app is broadcast to Telegram via any route)
+ */
+export async function markAppScheduledPostsPublished(appId: string): Promise<void> {
+  if (!appId) return;
+  try {
+    const posts = await getScheduledPosts();
+    const hasPending = posts.some((p) => p.appId === appId && p.status === "pending");
+    if (!hasPending) return;
+    const updated = posts.map((p) =>
+      p.appId === appId && p.status === "pending" ? { ...p, status: "published" as const } : p
+    );
+    await saveScheduledPosts(updated);
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
  * Cancels a pending scheduled post
  */
 export async function cancelScheduledPost(appId: string): Promise<boolean> {

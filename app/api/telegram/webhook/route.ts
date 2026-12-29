@@ -3304,24 +3304,39 @@ export async function POST(req: Request) {
           const urlMatch = lines[i].match(/(https?:\/\/[^\s]+)/i);
           if (!urlMatch) continue;
           const url = urlMatch[1].trim();
+          let entrySize = defaultSize;
           let fileLine = lines[i].replace(urlMatch[0], "").replace(/^[\s📄📁🔗:-]+/, "").trim();
           if (!fileLine) {
             for (let j = i - 1; j >= 0; j--) {
               const prev = lines[j].trim();
               if (!prev) continue;
               if (/^https?:\/\//i.test(prev)) break;
-              if (/^🎉|^all done/i.test(prev)) break;
+              if (/^🎉|^all done|^✅|^your file is ready/i.test(prev)) break;
+              if (/^💾|^\d+(?:\.\d+)?\s*(?:MB|GB|KB)\b/i.test(prev)) {
+                const sz = prev.match(/(\d+(?:\.\d+)?\s*(?:MB|GB|KB))/i);
+                if (sz?.[1]) entrySize = sz[1].trim();
+                continue;
+              }
               fileLine = prev.replace(/^[\s📄📁🔗]+/, "").replace(/^File\s*Name\s*:\s*/i, "").trim();
               break;
             }
           }
           if (!fileLine) {
-            fileLine = (lines.find((l: string) => l.trim() && !/^https?:\/\//i.test(l.trim()) && !/^🎉|^all done/i.test(l.trim())) || "").replace(/^[\s📄📁🔗]+/, "").trim();
+            fileLine = (
+              lines.find(
+                (l: string) =>
+                  l.trim() &&
+                  !/^https?:\/\//i.test(l.trim()) &&
+                  !/^🎉|^all done|^✅|^your file is ready|^💾/i.test(l.trim())
+              ) || ""
+            )
+              .replace(/^[\s📄📁🔗]+/, "")
+              .trim();
           }
           entries.push({
             extractedUrl: url,
             extractedFileName: fileLine || url,
-            extractedSize: defaultSize,
+            extractedSize: entrySize,
           });
         }
       }

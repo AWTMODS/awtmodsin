@@ -110,7 +110,35 @@ export async function POST(req: Request) {
       }
 
       const finalAppName = resolvedTitle || appName;
-      appSlug = `${packageName.replace(/[^a-z0-9]/gi, "-").toLowerCase()}-${Date.now().toString(36)}`;
+      const baseSlug = packageName
+        .replace(/[^a-z0-9]+/gi, "-")
+        .replace(/^-|-$/g, "")
+        .toLowerCase();
+      let candidateSlug = baseSlug;
+      const { data: slugTaken } = await supabase
+        .from("applications")
+        .select("id")
+        .eq("slug", candidateSlug)
+        .limit(1)
+        .maybeSingle();
+      if (slugTaken) {
+        let suffix = 2;
+        while (suffix <= 20) {
+          const nextSlug = `${baseSlug}-${suffix}`;
+          const { data: exists } = await supabase
+            .from("applications")
+            .select("id")
+            .eq("slug", nextSlug)
+            .limit(1)
+            .maybeSingle();
+          if (!exists) {
+            candidateSlug = nextSlug;
+            break;
+          }
+          suffix++;
+        }
+      }
+      appSlug = candidateSlug;
       const { data: newApp, error: newAppErr } = await supabase
         .from("applications")
         .insert({

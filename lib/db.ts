@@ -300,6 +300,7 @@ export async function getApplicationBySlug(slug: string): Promise<Application | 
     "minecraft-pocket-edition-1793815123541": "minecraft-mod-apk",
   };
   const targetSlug = legacyAliases[cleanSlug] || cleanSlug;
+  const strippedTimestampSlug = targetSlug.replace(/-[a-z0-9]{7,9}$/i, "");
   const now = Date.now();
   const cached = cachedSlugMap.get(targetSlug);
   if (cached && now - cached.timestamp < 3000) {
@@ -310,7 +311,13 @@ export async function getApplicationBySlug(slug: string): Promise<Application | 
 
   if (supabase) {
     try {
-      const { data, error } = await supabase
+      const slugFilters = Array.from(
+        new Set([targetSlug, cleanSlug, slug, strippedTimestampSlug].filter(Boolean))
+      )
+        .map((s) => `slug.eq.${s}`)
+        .join(",");
+
+      let { data, error } = await supabase
         .from("applications")
         .select(`
           *,
@@ -321,9 +328,29 @@ export async function getApplicationBySlug(slug: string): Promise<Application | 
           ),
           screenshots(*)
         `)
-        .or(`slug.eq.${targetSlug},slug.eq.${cleanSlug},slug.eq.${slug}`)
+        .or(slugFilters)
         .limit(1)
         .maybeSingle();
+
+      // If visitor requested clean slug (e.g. com-estrongs-android-pop) but DB row still has a legacy suffix (-my0dfokl)
+      if (!data && !error && targetSlug === strippedTimestampSlug) {
+        const prefixRes = await supabase
+          .from("applications")
+          .select(`
+            *,
+            category:categories(*),
+            versions:application_versions(
+              *,
+              download_sources(*)
+            ),
+            screenshots(*)
+          `)
+          .ilike("slug", `${targetSlug}-%`)
+          .limit(1)
+          .maybeSingle();
+        data = prefixRes.data;
+        error = prefixRes.error;
+      }
 
       if (!error && data) {
         const latest =

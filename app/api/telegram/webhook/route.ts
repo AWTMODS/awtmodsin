@@ -1374,38 +1374,41 @@ export async function POST(req: Request) {
               lines.push(`${i + 1}. <b>${escapeHtml(item.appName)}</b> → <code>${istTime} IST</code>`);
             }
 
-            await scheduleBatchAppPosts(toSchedule, adminChatId);
-            await clearBatchStorage();
-
             const gapMinutesDisplay = settings.telegramScheduleGapMinutes ?? 60;
-            await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                callback_query_id: cq.id,
-                text: `📅 Auto-Spread scheduled ${batchItems.length} posts (+${gapMinutesDisplay}m apart)!`,
-              }),
-            }).catch(() => {});
+            await scheduleBatchAppPosts(toSchedule, adminChatId);
 
-            if (cq.message?.message_id) {
-              const previewLines = lines.slice(0, 30);
-              if (lines.length > 30) {
-                previewLines.push(`<i>...and ${lines.length - 30} more queued in /queue</i>`);
-              }
-              await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+            await Promise.all([
+              clearBatchStorage(),
+              fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                  chat_id: adminChatId,
-                  message_id: cq.message.message_id,
-                  text:
-                    `📅 <b>Batch Auto-Spread Queued (${batchItems.length} Apps)!</b>\n\n` +
-                    previewLines.join("\n") +
-                    `\n\n<i>Use /queue anytime to manage or post early.</i>`,
-                  parse_mode: "HTML",
+                  callback_query_id: cq.id,
+                  text: `📅 Auto-Spread scheduled ${batchItems.length} posts (+${gapMinutesDisplay}m apart)!`,
                 }),
-              }).catch(() => {});
-            }
+              }).catch(() => {}),
+              cq.message?.message_id
+                ? (() => {
+                    const previewLines = lines.slice(0, 30);
+                    if (lines.length > 30) {
+                      previewLines.push(`<i>...and ${lines.length - 30} more queued in /queue</i>`);
+                    }
+                    return fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        chat_id: adminChatId,
+                        message_id: cq.message.message_id,
+                        text:
+                          `📅 <b>Batch Auto-Spread Queued (${batchItems.length} Apps)!</b>\n\n` +
+                          previewLines.join("\n") +
+                          `\n\n<i>Use /queue anytime to manage or post early.</i>`,
+                        parse_mode: "HTML",
+                      }),
+                    }).catch(() => {});
+                  })()
+                : Promise.resolve(),
+            ]);
             return NextResponse.json({ ok: true });
           }
         }
@@ -3344,13 +3347,28 @@ export async function POST(req: Request) {
       const syncedSlugs: string[] = [];
       const unmatchedNames: string[] = [];
       let lastBatchCount = 0;
+      const totalEntries = entries.length;
+      const isMultiEntry = totalEntries > 1;
+      const supabaseCloud = getDbClient();
 
-      for (const entry of entries) {
+      // Pre-load radar apps once for multi-link batches to avoid repeated 800KB reads per link
+      let cachedRadarApps: any[] | null = null;
+      if (isMultiEntry) {
+        try {
+          const { getRadarTrackedApps } = await import("@/lib/radar-engine");
+          cachedRadarApps = await getRadarTrackedApps();
+        } catch {
+          cachedRadarApps = null;
+        }
+      }
+
+      for (let entryIdx = 0; entryIdx < entries.length; entryIdx++) {
+        const entry = entries[entryIdx];
+        const processedInMsg = entryIdx + 1;
         const { extractedUrl, extractedFileName, extractedSize } = entry;
         const parsedFile = parseApkReleaseInfo(extractedFileName, extractedFileName, 0);
 
         const { matchedApp, candidates } = await matchApplicationByApk(extractedFileName, extractedFileName);
-        const supabaseCloud = getDbClient();
 
         if (matchedApp && supabaseCloud) {
           // Prefer staged "draft" version in Admin Panel first, then fallback to latest
@@ -3449,14 +3467,14 @@ export async function POST(req: Request) {
               .eq("id", matchedApp.id);
 
             purgeAppCaches(matchedApp.slug);
-  await autoCompleteMatchingRequests(matchedApp.name, matchedApp.package_name, matchedApp.slug).catch(() => {});
+            autoCompleteMatchingRequests(matchedApp.name, matchedApp.package_name, matchedApp.slug).catch(() => {});
 
             // Auto-resolve from Play Store Radar if tracked
             try {
               const pkgLower = (matchedApp.package_name || "").toLowerCase();
               if (pkgLower) {
                 const { getRadarTrackedApps, transitionToModReleased } = await import("@/lib/radar-engine");
-                const radarApps = await getRadarTrackedApps();
+                const radarApps = cachedRadarApps || (await getRadarTrackedApps());
                 const matchedRadarApp = radarApps.find(
                   (ra) => (ra.package_name || "").toLowerCase() === pkgLower
                 );
@@ -3506,6 +3524,18 @@ export async function POST(req: Request) {
               { onConflict: "setting_key" }
             );
 
+            // For multi-link messages, throttle Telegram progress edits to every 3rd item + first/last to avoid timeouts & 429s
+            const shouldRenderProgress =
+              !isMultiEntry ||
+              processedInMsg === 1 ||
+              processedInMsg === totalEntries ||
+              processedInMsg % 3 === 0;
+
+            if (!shouldRenderProgress) {
+              syncedSlugs.push(matchedApp.slug);
+              continue;
+            }
+
             const [{ data: existingBatchRow }, { data: allItemRows }, { data: unmatchedRows }] = await Promise.all([
               supabaseCloud
                 .from("site_settings")
@@ -3546,8 +3576,14 @@ export async function POST(req: Request) {
             const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
             const spinner = spinnerFrames[totalProcessed % spinnerFrames.length];
             const barSlots = 10;
-            const filledSlots = ((totalProcessed - 1) % barSlots) + 1;
+            const filledSlots = isMultiEntry
+              ? Math.max(1, Math.round((processedInMsg / totalEntries) * barSlots))
+              : ((totalProcessed - 1) % barSlots) + 1;
             const animBar = "▓".repeat(filledSlots) + "░".repeat(barSlots - filledSlots);
+            const progressLabel = isMultiEntry
+              ? `${processedInMsg}/${totalEntries} Links`
+              : `${totalProcessed} Link${totalProcessed === 1 ? "" : "s"}`;
+            const isComplete = !isMultiEntry || processedInMsg === totalEntries;
 
             let summaryText = "";
             let summaryMarkup: any;
@@ -3578,8 +3614,8 @@ export async function POST(req: Request) {
               const displayedItems = batchItems.slice(displayStart);
               const prefixNote = displayStart > 0 ? `<i>...showing latest 30 of ${batchItems.length} apps...</i>\n` : "";
               summaryText =
-                `${spinner} <b>BATCH CLOUD SYNC • ${totalProcessed} Link${totalProcessed === 1 ? "" : "s"} Processed</b>\n` +
-                `<code>[${animBar}]</code> ⚡ <i>Live Syncing...</i>\n\n` +
+                `${isComplete ? "✅" : spinner} <b>BATCH CLOUD SYNC • ${progressLabel} Processed</b>\n` +
+                `<code>[${animBar}]</code> ${isComplete ? "✅ <i>Sync Complete</i>" : "⚡ <i>Live Syncing...</i>"}\n\n` +
                 `🔄 <b>Updated Existing:</b> <code>${updatedCount}</code>\n` +
                 `🆕 <b>New Posts Created:</b> <code>${newPostCount}</code>${newPostCount === 0 ? " (None)" : ""}\n` +
                 (freshUnmatchedCount > 0 ? `⚠️ <b>Unmatched / Needs Pick:</b> <code>${freshUnmatchedCount}</code>\n` : "") +
